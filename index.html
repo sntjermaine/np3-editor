@@ -490,8 +490,16 @@ let cfg = {}, tplB64 = null;
   api("/api/update").then(u => {
     if (u && u.newer) { const e = $("update"); e.hidden = false; e.textContent = `Update available: ${u.latest} — click to download`; e.title = u.notes || ""; e.onclick = () => api("/api/open?url=" + encodeURIComponent(u.url)); }
   }).catch(() => {});
-  const t = await api("/api/template"); tplB64 = t.b64; tplState = t.state; 
+  if (cfg.web) {  // web / iPad build: pick photos from Files, save by download, no NX Studio (set up before slow loads)
+    $("nefDir").hidden = $("nefList").hidden = true; document.querySelector("#bar .small").hidden = true;
+    $("saveBtn").hidden = true; $("dlBtn").textContent = "Save NP3"; $("dlBtn").classList.add("primary");
+    $("photoBtn").hidden = false; $("photoBtn").onclick = () => $("photoFile").click();
+    $("photoFile").onchange = e => { const f = e.target.files[0]; if (f) { pickNef(NP3_LOCAL.addPhoto(f)); status(f.name); } e.target.value = ""; };
+    if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+  }
+  const t = await api("/api/template"); tplB64 = t.b64; tplState = t.state;
   try { await EMU.load(); } catch (e) { status("The preview model didn't load: " + e.message, true); }
+  if (nef && st) refresh(true);  // a photo picked while the model was still loading
   if (builtin()) {
     $("exactBtn").hidden = true;
     $("hint").innerHTML = "Open an NP3 (or start blank), then paste a folder of NEFs above and pick one.<br>Previews come from the built-in engine: close to Nikon's look, but approximate." + (cfg.saveprocess ? "" : " Install NX Studio (free from Nikon) for exact previews.");
@@ -500,13 +508,8 @@ let cfg = {}, tplB64 = null;
     const e = $("engineBtn"); e.hidden = false; e.textContent = builtin() ? "Engine: built-in" : "Engine: NX Studio";
     e.onclick = async () => { await api("/api/engine", {engine: builtin() ? "nx" : "builtin"}); location.reload(); };
   }
-  if (cfg.web) {  // web / iPad build: pick photos from Files, save by download, no NX Studio
-    $("nefDir").hidden = $("nefList").hidden = true; document.querySelector("#bar .small").hidden = true;
-    $("saveBtn").hidden = true; $("dlBtn").textContent = "Save NP3"; $("dlBtn").classList.add("primary");
-    $("photoBtn").hidden = false; $("photoBtn").onclick = () => $("photoFile").click();
-    $("photoFile").onchange = e => { const f = e.target.files[0]; if (f) { pickNef(NP3_LOCAL.addPhoto(f)); status(f.name); } e.target.value = ""; };
+  if (cfg.web) {
     $("hint").innerHTML = "Open an NP3 (or start blank), then choose a NEF photo.<br>Everything runs on this device; your photos aren't uploaded. Previews come from the built-in engine: close to Nikon's look, but approximate.";
-    if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
   } else if (!cfg.saveprocess) status("NX Studio isn't installed: using the built-in engine (approximate previews). Editing and saving work fully.");
   if (cfg.nef_dir) { $("nefDir").value = cfg.nef_dir; listNefs(cfg.nef_dir); }
   syncAll();
