@@ -58,6 +58,14 @@ def stage(x, groups, ids, tag, nfev=400, pen=0.0):
 
 
 x = emu.x0()
+if os.environ.get("EMU_ONLY") == "blender":  # refit just the Color Blender, keep everything else as fitted
+    x = np.array(json.load(open(os.path.join(APP, "emu_params.json")))["x"], float)
+    x = stage(x, ["b_ctr", "b_khp", "b_khn", "b_kcp", "b_kcn", "b_klp", "b_kln", "b_c0", "b_c1"], pick("bl_", "all_chroma", "sat=-100"), "1 blender")
+    p = emu.unpack(x)
+    for nm, ids in (("blender renders", [i for i in range(len(names)) if names[i].startswith(("bl_", "all_chroma"))]), ("test (all held out)", test)):
+        e = de(x, ids); print(f"{nm}: dE00 mean {e.mean():.2f}")
+    json.dump({"x": x.tolist(), "spec": [[n, k] for n, k, _ in emu.SPEC]}, open(os.path.join(APP, "emu_params.json"), "w"))
+    print("wrote emu_params.json"); sys.exit(0)
 x = stage(x, ["b_ctr", "b_khp", "b_khn", "b_kcp", "b_kcn", "b_klp", "b_kln", "b_c0", "b_c1"], pick("bl_", "all_chroma"), "1 blender")
 x = stage(x, ["s_pos", "s_pos2", "s_neg"], pick("sat="), "2 saturation")
 gr = pick("gr_", "blend=", "balance=", "G:")

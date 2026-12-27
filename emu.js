@@ -115,13 +115,14 @@ const EMU = (() => {
     let C = Math.hypot(A, B) * pr.satMul, h = mod(Math.atan2(B, A) * 180 / Math.PI, 360);
     // 4. blender
     if (pr.bands.length) {
-      const prot = smooth(C, p.b_c0, p.b_c0 + Math.abs(p.b_c1)); let dh = 0, cm = 0, dl = 0;
+      const prot = smooth(C, p.b_c0, p.b_c0 + Math.abs(p.b_c1)); let dh = 0, cm = 0, neg = 0, dl = 0;
       for (const bd of pr.bands) {
         const up = mod(h - bd.lo, 360), su = mod(bd.mid - bd.lo, 360), dn = mod(bd.hi - h, 360), sd = mod(bd.hi - bd.mid, 360);
         const w = up <= su ? up / Math.max(su, 1e-6) : dn <= sd ? dn / Math.max(sd, 1e-6) : 0;
-        dh += w * bd.hv * bd.kh; cm += w * bd.cv / 100 * bd.kc; dl += w * bd.bv * bd.kl;
+        dh += w * bd.hv * bd.kh; dl += w * bd.bv * bd.kl;
+        if (bd.cv > 0) cm += w * bd.cv / 100 * bd.kc; else if (bd.cv < 0) neg += w * Math.pow(-bd.cv / 100, Math.abs(bd.kc));  // -100 empties the band
       }
-      h += prot * dh; C *= Math.max(0, 1 + prot * cm); L += prot * dl;
+      h += prot * dh; C *= Math.max(0, 1 + prot * cm) * Math.max(0, 1 - neg); L += prot * dl;
     }
     const hr = h * Math.PI / 180;
     const o = lab2rgb(L, C * Math.cos(hr), C * Math.sin(hr));  // clip to sRGB like emu.py, return its Lab

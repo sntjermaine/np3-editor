@@ -175,7 +175,7 @@ def emulate(rgb, s, p):
     vals = s["bl"][order]
     g = {n: np.asarray(p[n])[order] for n in ("b_khp", "b_khn", "b_kcp", "b_kcn", "b_klp", "b_kln")}
     prot = smooth(C, p["b_c0"], p["b_c0"] + abs(p["b_c1"]))
-    dh = 0; cm = 0; dl = 0
+    dh = 0; cm = 0; neg = 0; dl = 0
     for i in range(8):
         hv, cv, bv = vals[i]
         if not (hv or cv or bv): continue
@@ -183,10 +183,11 @@ def emulate(rgb, s, p):
         up = (h - lo) % 360; su = (mid - lo) % 360; dn = (hi - h) % 360; sd = (hi - mid) % 360
         w = np.where(up <= su, up / max(su, 1e-6), np.where(dn <= sd, dn / max(sd, 1e-6), 0))
         dh = dh + w * hv * (g["b_khp"][i] if hv > 0 else g["b_khn"][i])
-        cm = cm + w * cv / 100 * (g["b_kcp"][i] if cv > 0 else g["b_kcn"][i])
+        if cv > 0: cm = cm + w * cv / 100 * g["b_kcp"][i]
+        elif cv < 0: neg = neg + w * (-cv / 100) ** abs(g["b_kcn"][i])  # -100 empties the band completely (measured)
         dl = dl + w * bv * (g["b_klp"][i] if bv > 0 else g["b_kln"][i])
     h = h + prot * dh
-    C = C * np.maximum(0, 1 + prot * cm)
+    C = C * np.maximum(0, 1 + prot * cm) * np.maximum(0, 1 - neg)  # no grey protection on removal: B&W stays B&W
     L = L + prot * dl
     hr = np.radians(h)
     return np.clip(lab2rgb(np.stack([L, C * np.cos(hr), C * np.sin(hr)], -1)), 0, 1)
