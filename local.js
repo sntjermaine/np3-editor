@@ -1,0 +1,97 @@
+// Web / iPad build: answers the page's /api/... calls in the browser, so the editor runs with no server and no
+// NX Studio. Photos are decoded on the device (LibRaw compiled to WebAssembly) and never leave it.
+"use strict";
+const NP3_LOCAL = (() => {
+  const VERSION = "0.2.0";
+  const photos = new Map();          // name -> File chosen with the photo picker
+  let template = null, rawLut = null, rawN = 0;
+
+  const b64ToBytes = s => { const bin = atob(s), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return u; };
+  const bytesToB64 = u => { let s = ""; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); };
+  const fail = (msg) => { throw new Error(msg); };
+
+  async function loadTemplate() {
+    if (!template) template = new Uint8Array(await (await fetch("template.NP3")).arrayBuffer());
+    return template;
+  }
+  async function loadRawLut() {
+    if (!rawLut) {
+      rawN = (await (await fetch("raw_lut.json")).json()).n;
+      rawLut = new Float32Array(await (await fetch("raw_lut.bin")).arrayBuffer());
+    }
+  }
+
+  // LibRaw's output gamma (this WebAssembly build always applies it): invert to linear light. Constants are LibRaw's
+  // own gamma_curve(0.45, 4.5) parameters, so the result matches the desktop decode (rawpy, linear) exactly.
+  const G = (() => {
+    const g = [0.45, 4.5, 0, 0, 0], bnd = [0, 1];
+    for (let i = 0; i < 48; i++) { g[2] = (bnd[0] + bnd[1]) / 2; bnd[((g[2] / g[1]) ** -g[0] - 1) / g[0] - 1 / g[2] > -1 ? 1 : 0] = g[2]; }
+    g[3] = g[2] / g[1]; g[4] = g[2] * (1 / g[0] - 1);
+    const inv = new Float32Array(65536);
+    for (let i = 0; i < 65536; i++) { const v = i / 65535; inv[i] = v < g[2] ? v / g[1] : ((v + g[4]) / (1 + g[4])) ** (1 / g[0]); }
+    return inv;
+  })();
+  const ENC = new Float32Array(65537).map((_, i) => { const v = i / 65536; return v <= .0031308 ? v * 12.92 : 1.055 * v ** (1 / 2.4) - .055; });
+
+  async function decode(file, width) {
+    await loadRawLut();
+    const {default: LibRaw} = await import("./libraw/index.js");
+    const raw = new LibRaw();
+    try {
+      await raw.open(new Uint8Array(await file.arrayBuffer()), {halfSize: true, useCameraWb: true, noAutoBright: true, outputBps: 16, outputColor: 1});
+      const im = await raw.imageData();
+      const W = im.width, H = im.height, src = im.data, f = Math.max(1, Math.floor(Math.max(W, H) / width));
+      const w = Math.floor(W / f), h = Math.floor(H / f), out = new Uint8ClampedArray(w * h * 4), N = rawN, S = N - 1, L = rawLut;
+      const sR = N * N * 3, sG = N * 3, inv = 1 / (f * f);
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        let r = 0, g = 0, b = 0;  // box-average in linear light, like the desktop build
+        for (let dy = 0; dy < f; dy++) { let p = ((y * f + dy) * W + x * f) * 3; for (let dx = 0; dx < f; dx++, p += 3) { r += G[src[p]]; g += G[src[p + 1]]; b += G[src[p + 2]]; } }
+        const e = v => ENC[Math.min(65536, Math.round(v * inv * 65536))];
+        const fr = Math.min(S - 1e-6, e(r) * S), fg = Math.min(S - 1e-6, e(g) * S), fb = Math.min(S - 1e-6, e(b) * S);
+        const r0 = fr | 0, g0 = fg | 0, b0 = fb | 0, dr = fr - r0, dg = fg - g0, db = fb - b0, o = ((r0 * N + g0) * N + b0) * 3, q = (y * w + x) * 4;
+        for (let c = 0; c < 3; c++) {
+          const c00 = L[o + c] * (1 - db) + L[o + 3 + c] * db, c01 = L[o + sG + c] * (1 - db) + L[o + sG + 3 + c] * db;
+          const c10 = L[o + sR + c] * (1 - db) + L[o + sR + 3 + c] * db, c11 = L[o + sR + sG + c] * (1 - db) + L[o + sR + sG + 3 + c] * db;
+          out[q + c] = ((c00 * (1 - dg) + c01 * dg) * (1 - dr) + (c10 * (1 - dg) + c11 * dg) * dr) * 255;  // Uint8ClampedArray rounds on store
+        }
+        out[q + 3] = 255;
+      }
+      const cv = typeof OffscreenCanvas !== "undefined" ? new OffscreenCanvas(w, h) : Object.assign(document.createElement("canvas"), {width: w, height: h});
+      cv.getContext("2d").putImageData(new ImageData(out, w, h), 0, 0);
+      return cv.convertToBlob ? await cv.convertToBlob({type: "image/png"}) : await new Promise(res => cv.toBlob(res, "image/png"));
+    } finally { raw.dispose(); }  // frees the decoder's memory (matters on iPad)
+  }
+
+  async function api(path, body, raw) {
+    const u = new URL(path, location.href), p = u.pathname.replace(/^.*\/api\//, "/api/");
+    const ret = (obj) => raw ? new Response(JSON.stringify(obj)) : obj;
+    if (body === undefined) {  // GET
+      if (p === "/api/config") return ret({saveprocess: false, engine: "builtin", web: true, nef_dir: "", save_dir: "", version: VERSION});
+      if (p === "/api/update") return ret({enabled: false, current: VERSION});
+      if (p === "/api/template") {
+        const b = NP3F.build(await loadTemplate(), NP3F.BLANK), [state, info] = NP3F.parse(b);
+        return ret({b64: bytesToB64(b), state, info, file: "template.NP3"});
+      }
+      if (p === "/api/reveal" || p === "/api/open") return ret({ok: true});
+      fail("not available in the web version");
+    }
+    if (p === "/api/parse") {
+      const [state, info] = NP3F.parse(b64ToBytes(body.b64));
+      if (!info.has.includes("blender")) info.warning = "This isn't a Flexible Color profile, so only some controls can be edited.";
+      return ret({state, info});
+    }
+    if (p === "/api/simplify") return ret({curve: NP3F.simplifyPoints(body.curve, body.n || 7)});
+    if (p === "/api/download" || p === "/api/save") {
+      const out = NP3F.build(b64ToBytes(body.b64), body.state);
+      return new Response(new Blob([out], {type: "application/octet-stream"}));
+    }
+    if (p === "/api/render") {
+      if (body.mode !== "base") fail("Exact renders need NX Studio on a computer.");
+      const f = photos.get(body.nef); if (!f) fail("Pick a photo first.");
+      return new Response(await decode(f, body.width || 1400));
+    }
+    fail("not available in the web version");
+  }
+  function addPhoto(file) { photos.set(file.name, file); return file.name; }
+  return {api, addPhoto, VERSION};
+})();

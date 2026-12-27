@@ -1,0 +1,5 @@
+* text=auto
+*.bin binary
+*.wasm binary
+*.NP3 binary
+*.ico binary

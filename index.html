@@ -1,0 +1,516 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>NP3 Editor</title>
+<style>
+:root { --bg:#141414; --panel:#1c1c1c; --line:#2c2c2c; --text:#e6e6e6; --dim:#9a9a9a; --accent:#e0a040; --bad:#e06060; }
+* { box-sizing:border-box; }
+html,body { margin:0; height:100%; background:var(--bg); color:var(--text); font:13px/1.35 system-ui,"Segoe UI",sans-serif; }
+button,select,input { font:inherit; color:var(--text); }
+button { background:#2a2a2a; border:1px solid #3a3a3a; border-radius:5px; padding:5px 10px; cursor:pointer; }
+button:hover { background:#333; } button.primary { background:var(--accent); color:#111; border-color:var(--accent); font-weight:600; }
+button.on { background:#3d3423; border-color:var(--accent); color:var(--accent); }
+input[type=text],input[type=number],select { background:#232323; border:1px solid #383838; border-radius:5px; padding:4px 6px; }
+header { height:48px; display:flex; align-items:center; gap:8px; padding:0 12px; border-bottom:1px solid var(--line); background:var(--panel); }
+header .title { font-weight:700; letter-spacing:.5px; margin-right:8px; }
+header .grow { flex:1; }
+#app { display:grid; grid-template-columns:390px 1fr; height:calc(100% - 48px); }
+#side { overflow-y:auto; border-right:1px solid var(--line); background:var(--panel); padding-bottom:40px; }
+section { border-bottom:1px solid var(--line); padding:10px 14px 12px; }
+section h3 { margin:0 0 8px; font-size:12px; text-transform:uppercase; letter-spacing:1px; color:var(--dim); display:flex; justify-content:space-between; align-items:center; }
+section h3 .note { text-transform:none; letter-spacing:0; font-weight:400; font-size:11px; }
+.row { display:grid; grid-template-columns:96px 1fr 58px; align-items:center; gap:8px; margin:4px 0; }
+.row label { color:#cfcfcf; cursor:default; user-select:none; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.row label.changed { color:var(--accent); }
+.row input[type=number] { width:58px; padding:2px 4px; text-align:right; }
+input[type=range] { width:100%; accent-color:var(--accent); }
+.auto { font-size:11px; color:var(--dim); display:flex; gap:4px; align-items:center; justify-content:flex-end; }
+.bands { display:flex; gap:5px; margin-bottom:8px; }
+.band { width:34px; height:24px; border-radius:5px; border:2px solid transparent; cursor:pointer; position:relative; }
+.band.sel { border-color:#fff; }
+.band.mod::after { content:""; position:absolute; right:-3px; top:-3px; width:8px; height:8px; border-radius:50%; background:var(--accent); border:1px solid #111; }
+.tabs { display:flex; gap:4px; margin-bottom:8px; }
+.tabs button { flex:1; padding:4px; }
+#wheelWrap { display:flex; gap:12px; align-items:center; }
+canvas { display:block; }
+#wheel { border-radius:50%; cursor:crosshair; }
+#curve { background:#181818; border:1px solid #333; cursor:crosshair; touch-action:none; }
+.btns { display:flex; gap:6px; margin-top:6px; flex-wrap:wrap; }
+#main { display:flex; flex-direction:column; min-width:0; }
+#bar { display:flex; gap:8px; align-items:center; padding:8px 12px; border-bottom:1px solid var(--line); flex-wrap:wrap; }
+#bar input[type=text] { width:340px; }
+#bar select { max-width:220px; }
+#view { flex:1; display:flex; align-items:center; justify-content:center; overflow:hidden; position:relative; background:#0e0e0e; }
+#view canvas { max-width:100%; max-height:100%; }
+#badge { position:absolute; left:12px; top:10px; background:#000a; padding:4px 9px; border-radius:12px; font-size:12px; }
+#badge.exact { color:#8fd18f; } #badge.quick { color:var(--accent); } #badge.busy { color:#9ab4ff; }
+#hint { color:var(--dim); text-align:center; max-width:460px; line-height:1.6; }
+#status { padding:5px 12px; border-top:1px solid var(--line); color:var(--dim); font-size:12px; min-height:26px; }
+#status.err { color:var(--bad); }
+.small { font-size:11px; color:var(--dim); }
+#update { background:#23402a; color:#9fe0a8; border:1px solid #3b7a48; border-radius:12px; padding:3px 10px; font-size:12px; cursor:pointer; }
+#status button { margin-left:8px; padding:1px 8px; font-size:11px; }
+#wheel { touch-action:none; }
+/* touch screens (iPad): bigger targets */
+@media (pointer:coarse) {
+  button, select { padding:8px 12px; }
+  input[type=range] { height:28px; }
+  .row { margin:7px 0; }
+  .band { width:38px; height:30px; }
+}
+/* narrow screens (iPad portrait): photo on top, controls below */
+@media (max-width:900px) {
+  header { height:auto; flex-wrap:wrap; padding:6px 10px; }
+  #app { grid-template-columns:1fr; grid-template-rows:45vh 1fr; height:auto; min-height:calc(100% - 48px); }
+  #main { order:-1; }
+  #side { border-right:none; }
+}
+</style>
+</head>
+<body>
+<header>
+  <span class="title">NP3 EDITOR</span><span class="small" id="ver"></span>
+  <span id="update" hidden></span>
+  <button id="openBtn">Open NP3…</button><input type="file" id="openFile" accept=".np3,.NP3" hidden>
+  <button id="newBtn">New (blank Flexible Color)</button>
+  <span class="small" id="fileLabel"></span>
+  <span class="grow"></span>
+  <label class="small">Name</label><input type="text" id="name" maxlength="19" style="width:170px">
+  <label class="small">Slot</label><select id="slot"></select>
+  <button id="resetAll" title="Undo every change since the file was opened">Revert</button>
+  <button id="dlBtn">Download</button>
+  <button id="saveBtn" class="primary">Save as new</button>
+</header>
+<div id="app">
+  <div id="side">
+    <section>
+      <h3>Detail <span class="note">exact preview only</span></h3>
+      <div id="detail"></div>
+    </section>
+    <section>
+      <h3>Saturation</h3>
+      <div id="satBox"></div>
+    </section>
+    <section>
+      <h3>Color Blender <span class="note" id="bandName"></span></h3>
+      <div class="bands" id="bands"></div>
+      <div id="blender"></div>
+    </section>
+    <section>
+      <h3>Color Grading</h3>
+      <div class="tabs" id="zoneTabs"></div>
+      <div id="wheelWrap"><canvas id="wheel" width="150" height="150"></canvas><div style="flex:1" id="zoneVals"></div></div>
+      <div id="gradeBox" style="margin-top:8px"></div>
+    </section>
+    <section>
+      <h3>Tone Curve <span class="note">drag · double-click to add / remove</span></h3>
+      <canvas id="curve" width="360" height="300"></canvas>
+      <div class="btns"><button id="curveLinear">Straight line</button><button id="curveSimplify">Simplify to 7 points</button><button id="curveRevert">Revert curve</button></div>
+    </section>
+  </div>
+  <div id="main">
+    <div id="bar">
+      <span class="small">Photo folder</span><input type="text" id="nefDir" placeholder="paste a folder with NEF files, then Enter">
+      <select id="nefList"><option value="">— pick a NEF —</option></select>
+      <button id="photoBtn" hidden>Choose photo (NEF)…</button><input type="file" id="photoFile" accept=".nef,.NEF" hidden>
+      <span class="grow"></span>
+      <button id="cmpBtn" title="Hold to see the file as you opened it">Hold: before</button>
+      <button id="neutralBtn" title="Hold to see no look at all">Hold: no look</button>
+      <button id="exactBtn" class="on" title="Render with Nikon's engine after you stop dragging">Auto exact render</button>
+      <button id="engineBtn" hidden title="Switch between NX Studio previews and the built-in engine">Engine</button>
+    </div>
+    <div id="view">
+      <div id="hint">Open an NP3 (or start blank), then paste a folder of NEFs above and pick one.<br>
+      While you drag, the preview is an instant estimate. When you stop, Nikon's own engine renders the exact result
+      (badge turns green). Exact renders match the camera's JPEG to well under a visible difference.</div>
+      <canvas id="out" hidden></canvas>
+      <div id="badge" hidden></div>
+    </div>
+    <div id="status"></div>
+  </div>
+</div>
+<script src="emu.js"></script>
+<script>
+"use strict";
+const BANDS = ["red","orange","yellow","green","cyan","blue","purple","magenta"];
+const BANDCOL = ["#d33a32","#e3862e","#e2c934","#4ea24a","#3bb4c4","#3d63d6","#8a4fc9","#d14a9b"];
+const ZONES = [["shadow","Shadows"],["mid","Midtones"],["high","Highlights"]];
+const $ = id => document.getElementById(id);
+let baseB64 = null, orig = null, st = null, info = null, tplCurve = null, tplState = null;
+let curBand = 0, curZone = 1, seq = 0, exactTimer = null, nef = "", neutralImg = null, holdMode = null;
+let lastExact = null, quickPending = false;
+
+// ---------- helpers ----------
+function status(msg, err) { const s = $("status"); s.textContent = msg || ""; s.className = err ? "err" : ""; }
+async function api(path, body, raw) {
+  if (typeof NP3_LOCAL !== "undefined") return NP3_LOCAL.api(path, body, raw);  // web / iPad build: everything runs in the page
+  const r = await fetch(path, body === undefined ? {} : {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)});
+  if (r.status === 204) return null;
+  if (!r.ok) { let e; try { e = (await r.json()).error; } catch { e = r.statusText; } throw new Error(e); }
+  return raw ? r : r.json();
+}
+const clone = o => JSON.parse(JSON.stringify(o));
+const changedKey = k => orig && JSON.stringify(orig[k]) !== JSON.stringify(st[k]);
+
+// ---------- slider rows ----------
+const rows = {};
+function slider(parent, key, label, min, max, step, opts = {}) {
+  const r = document.createElement("div"); r.className = "row";
+  r.innerHTML = `<label title="double-click: back to the opened value">${label}</label><input type="range" min="${min}" max="${max}" step="${step}"><input type="number" min="${min}" max="${max}" step="${step}">`;
+  const [lab, rng, num] = r.children;
+  if (opts.gradient) rng.style.background = "none", rng.style.accentColor = opts.gradient;
+  const set = (v, fromUser) => {
+    v = Math.max(min, Math.min(max, Number(v))); if (isNaN(v)) return;
+    rng.value = v; num.value = v;
+    if (fromUser) { st[key] = v; changed(key); }
+    lab.classList.toggle("changed", changedKey(key));
+  };
+  rng.addEventListener("input", () => set(rng.value, true));
+  num.addEventListener("change", () => set(num.value, true));
+  lab.addEventListener("dblclick", () => { if (orig) set(orig[key], true); });
+  parent.appendChild(r);
+  rows[key] = { set, lab, rng, num, row: r };
+  return rows[key];
+}
+function autoBox(row, key) {
+  const a = document.createElement("label"); a.className = "auto"; a.innerHTML = `<input type="checkbox"> Auto`;
+  row.row.children[0].after(a); row.row.style.gridTemplateColumns = "96px 1fr 50px 58px";
+  const cb = a.querySelector("input");
+  cb.addEventListener("change", () => { st[key + "_auto"] = cb.checked; changed(key + "_auto"); syncAll(); });
+  row.auto = cb;
+}
+
+// build static controls
+slider($("detail"), "sharp", "Sharpening", -3, 9, .25); autoBox(rows.sharp, "sharp");
+slider($("detail"), "mid", "Mid-range", -5, 5, .25); autoBox(rows.mid, "mid");
+slider($("detail"), "clar", "Clarity", -5, 5, .25); autoBox(rows.clar, "clar");
+slider($("satBox"), "sat", "Saturation", -100, 100, 1);
+BANDS.forEach((b, i) => {
+  const d = document.createElement("div"); d.className = "band"; d.style.background = BANDCOL[i]; d.title = b;
+  d.onclick = () => { curBand = i; showBand(); }; $("bands").appendChild(d);
+  for (const [k, lbl] of [["hue","Hue"],["chroma","Chroma"],["bright","Brightness"]]) {
+    const r = slider($("blender"), `bl_${b}_${k}`, lbl, -100, 100, 1, {gradient: BANDCOL[i]}); r.row.dataset.band = i;
+  }
+});
+ZONES.forEach(([z, lbl], i) => {
+  const t = document.createElement("button"); t.textContent = lbl; t.onclick = () => { curZone = i; showZone(); }; $("zoneTabs").appendChild(t);
+  slider($("zoneVals"), `gr_${z}_hue`, "Hue", 0, 359, 1).row.dataset.zone = i;
+  slider($("zoneVals"), `gr_${z}_chroma`, "Chroma", 0, 100, 1).row.dataset.zone = i;
+  slider($("zoneVals"), `gr_${z}_bright`, "Brightness", -100, 100, 1).row.dataset.zone = i;
+});
+slider($("gradeBox"), "gr_blend", "Blending", 0, 100, 1);
+slider($("gradeBox"), "gr_balance", "Balance", -100, 100, 1);
+document.querySelectorAll("#zoneVals .row").forEach(r => r.style.gridTemplateColumns = "62px 1fr 50px");
+for (let i = 1; i <= 99; i++) $("slot").add(new Option(String(i).padStart(2, "0"), i));
+
+function showBand() {
+  document.querySelectorAll("#bands .band").forEach((d, i) => {
+    d.classList.toggle("sel", i === curBand);
+    d.classList.toggle("mod", st && ["hue","chroma","bright"].some(k => st[`bl_${BANDS[i]}_${k}`]));
+  });
+  document.querySelectorAll("#blender .row").forEach(r => r.hidden = Number(r.dataset.band) !== curBand);
+  $("bandName").textContent = BANDS[curBand];
+}
+function showZone() {
+  [...$("zoneTabs").children].forEach((b, i) => b.classList.toggle("on", i === curZone));
+  document.querySelectorAll("#zoneVals .row").forEach(r => r.hidden = Number(r.dataset.zone) !== curZone);
+  drawWheel();
+}
+
+// ---------- grading wheel ----------
+const wheel = $("wheel"), wctx = wheel.getContext("2d");
+function drawWheel() {
+  const W = wheel.width, R = W / 2 - 2;
+  wctx.clearRect(0, 0, W, W);
+  const g = wctx.createConicGradient(0, W / 2, W / 2);
+  for (let h = 0; h <= 360; h += 30) g.addColorStop(h / 360, `hsl(${h},70%,50%)`);
+  wctx.fillStyle = g; wctx.beginPath(); wctx.arc(W / 2, W / 2, R, 0, 7); wctx.fill();
+  const r = wctx.createRadialGradient(W / 2, W / 2, 0, W / 2, W / 2, R);
+  r.addColorStop(0, "#808080"); r.addColorStop(1, "#80808000");
+  wctx.fillStyle = r; wctx.beginPath(); wctx.arc(W / 2, W / 2, R, 0, 7); wctx.fill();
+  if (!st || st.gr_mid_hue === undefined) return;
+  const z = ZONES[curZone][0], h = st[`gr_${z}_hue`] * Math.PI / 180, c = st[`gr_${z}_chroma`] / 100 * R;
+  const x = W / 2 + c * Math.cos(h), y = W / 2 + c * Math.sin(h);
+  wctx.strokeStyle = "#fff"; wctx.lineWidth = 2; wctx.beginPath(); wctx.arc(x, y, 6, 0, 7); wctx.stroke();
+}
+function wheelPick(e) {
+  if (!st) return;
+  const b = wheel.getBoundingClientRect(), W = wheel.width, R = W / 2 - 2;
+  const x = (e.clientX - b.left) * W / b.width - W / 2, y = (e.clientY - b.top) * W / b.height - W / 2;
+  const z = ZONES[curZone][0];
+  let c = Math.min(100, Math.round(Math.hypot(x, y) / R * 100));
+  let h = Math.round((Math.atan2(y, x) * 180 / Math.PI + 360) % 360);
+  rows[`gr_${z}_hue`].set(h, true); rows[`gr_${z}_chroma`].set(c, true); drawWheel();
+}
+let wheelDrag = false;
+wheel.addEventListener("pointerdown", e => { wheelDrag = true; wheel.setPointerCapture(e.pointerId); wheelPick(e); });
+wheel.addEventListener("pointermove", e => wheelDrag && wheelPick(e));
+wheel.addEventListener("pointerup", () => wheelDrag = false);
+
+// ---------- tone curve ----------
+const cv = $("curve"), cctx = cv.getContext("2d"); let dragPt = -1;
+const PAD = 10;
+const toCanvas = (x, y) => [PAD + x / 255 * (cv.width - 2 * PAD), cv.height - PAD - y / 255 * (cv.height - 2 * PAD)];
+const fromCanvas = (cx, cy) => [Math.round((cx - PAD) / (cv.width - 2 * PAD) * 255), Math.round((cv.height - PAD - cy) / (cv.height - 2 * PAD) * 255)];
+function pchip(xs, ys) {  // monotone cubic (Fritsch-Carlson), same family as the file writer
+  const n = xs.length, h = [], d = [], m = new Array(n).fill(0);
+  for (let i = 0; i < n - 1; i++) { h[i] = xs[i + 1] - xs[i]; d[i] = (ys[i + 1] - ys[i]) / h[i]; }
+  if (n === 2) { m[0] = m[1] = d[0]; }
+  else {
+    for (let i = 1; i < n - 1; i++) {
+      if (d[i - 1] * d[i] <= 0) m[i] = 0;
+      else { const w1 = 2 * h[i] + h[i - 1], w2 = h[i] + 2 * h[i - 1]; m[i] = (w1 + w2) / (w1 / d[i - 1] + w2 / d[i]); }
+    }
+    const end = (h0, h1, d0, d1) => { let v = ((2 * h0 + h1) * d0 - h0 * d1) / (h0 + h1); if (Math.sign(v) !== Math.sign(d0)) v = 0; else if (Math.sign(d0) !== Math.sign(d1) && Math.abs(v) > Math.abs(3 * d0)) v = 3 * d0; return v; };
+    m[0] = end(h[0], h[1], d[0], d[1]); m[n - 1] = end(h[n - 2], h[n - 3], d[n - 2], d[n - 3]);
+  }
+  return x => {
+    if (x <= xs[0]) return ys[0]; if (x >= xs[n - 1]) return ys[n - 1];
+    let i = 0; while (x > xs[i + 1]) i++;
+    const t = (x - xs[i]) / h[i], t2 = t * t, t3 = t2 * t;
+    return (2 * t3 - 3 * t2 + 1) * ys[i] + (t3 - 2 * t2 + t) * h[i] * m[i] + (-2 * t3 + 3 * t2) * ys[i + 1] + (t3 - t2) * h[i] * m[i + 1];
+  };
+}
+function curveFn(pts) {
+  const p = [...new Map(pts.map(q => [Math.round(q[0]), Math.round(q[1])])).entries()].sort((a, b) => a[0] - b[0]);
+  return pchip(p.map(q => q[0] / 255), p.map(q => q[1] / 255));
+}
+function curveLUT(pts) { const f = curveFn(pts), out = new Float32Array(257); for (let i = 0; i < 257; i++) out[i] = Math.min(1, Math.max(0, f(i / 256))); return out; }
+function drawCurve() {
+  const W = cv.width, H = cv.height; cctx.clearRect(0, 0, W, H);
+  cctx.strokeStyle = "#2a2a2a"; cctx.lineWidth = 1;
+  for (let i = 0; i <= 4; i++) { const [x] = toCanvas(i * 63.75, 0), [, y] = toCanvas(0, i * 63.75); cctx.beginPath(); cctx.moveTo(x, PAD); cctx.lineTo(x, H - PAD); cctx.moveTo(PAD, y); cctx.lineTo(W - PAD, y); cctx.stroke(); }
+  cctx.strokeStyle = "#444"; cctx.beginPath(); cctx.moveTo(...toCanvas(0, 0)); cctx.lineTo(...toCanvas(255, 255)); cctx.stroke();
+  if (!st || !st.curve) return;
+  if (orig && orig.curve && changedKey("curve")) {
+    const fo = curveFn(orig.curve); cctx.strokeStyle = "#666"; cctx.setLineDash([4, 4]); cctx.beginPath();
+    for (let x = 0; x <= 255; x++) { const p = toCanvas(x, fo(x / 255) * 255); x ? cctx.lineTo(...p) : cctx.moveTo(...p); } cctx.stroke(); cctx.setLineDash([]);
+  }
+  const f = curveFn(st.curve); cctx.strokeStyle = "#eee"; cctx.lineWidth = 2; cctx.beginPath();
+  for (let x = 0; x <= 255; x++) { const p = toCanvas(x, Math.min(255, Math.max(0, f(x / 255) * 255))); x ? cctx.lineTo(...p) : cctx.moveTo(...p); } cctx.stroke();
+  st.curve.forEach((q, i) => { const [x, y] = toCanvas(...q); cctx.fillStyle = i === dragPt ? "#e0a040" : "#fff"; cctx.beginPath(); cctx.arc(x, y, 4.5, 0, 7); cctx.fill(); });
+}
+function nearestPt(cx, cy) { let best = -1, bd = 12; st.curve.forEach((q, i) => { const [x, y] = toCanvas(...q), d = Math.hypot(x - cx, y - cy); if (d < bd) { bd = d; best = i; } }); return best; }
+function cvPos(e) { const b = cv.getBoundingClientRect(); return [(e.clientX - b.left) * cv.width / b.width, (e.clientY - b.top) * cv.height / b.height]; }
+cv.addEventListener("pointerdown", e => { if (!st || !st.curve) return; dragPt = nearestPt(...cvPos(e)); if (dragPt >= 0) cv.setPointerCapture(e.pointerId); drawCurve(); });
+cv.addEventListener("pointermove", e => {
+  if (dragPt < 0) return;
+  let [x, y] = fromCanvas(...cvPos(e)); const pts = st.curve;
+  const lo = dragPt > 0 ? pts[dragPt - 1][0] + 1 : 0, hi = dragPt < pts.length - 1 ? pts[dragPt + 1][0] - 1 : 255;
+  if (dragPt === 0) x = Math.min(x, hi); else if (dragPt === pts.length - 1) x = Math.max(x, lo); else x = Math.max(lo, Math.min(hi, x));
+  pts[dragPt] = [Math.max(0, Math.min(255, x)), Math.max(0, Math.min(255, y))]; changed("curve"); drawCurve();
+});
+cv.addEventListener("pointerup", () => { dragPt = -1; drawCurve(); });
+let lastTap = {t: 0, x: 0, y: 0};  // touch screens: a double tap adds / removes a point (dblclick isn't reliable there)
+cv.addEventListener("pointerdown", e => {
+  if (e.pointerType !== "touch") return;
+  const now = performance.now();
+  if (now - lastTap.t < 350 && Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) < 25) { lastTap.t = 0; dragPt = -1; curveDouble(e); }
+  else lastTap = {t: now, x: e.clientX, y: e.clientY};
+});
+cv.addEventListener("dblclick", e => curveDouble(e));
+function curveDouble(e) {
+  if (!st || !st.curve) return; const [cx, cy] = cvPos(e), i = nearestPt(cx, cy);
+  if (i > 0 && i < st.curve.length - 1) st.curve.splice(i, 1);
+  else if (i < 0) { if (st.curve.length >= 20) return status("The camera's curve holds at most 20 points.", true); const [x] = fromCanvas(cx, cy); const f = curveFn(st.curve); st.curve.push([x, Math.round(f(x / 255) * 255)]); st.curve.sort((a, b) => a[0] - b[0]); }
+  changed("curve"); drawCurve();
+}
+$("curveLinear").onclick = () => { if (st && st.curve) { st.curve = [[0, 0], [255, 255]]; changed("curve"); drawCurve(); } };
+$("curveRevert").onclick = () => { if (st && orig.curve) { st.curve = clone(orig.curve); changed("curve"); drawCurve(); } };
+$("curveSimplify").onclick = async () => { if (!st || !st.curve) return; st.curve = (await api("/api/simplify", {curve: st.curve, n: 7})).curve; changed("curve"); drawCurve(); };
+
+// ---------- state ----------
+function syncAll() {
+  for (const k in rows) {
+    const r = rows[k], has = st && st[k] !== undefined;
+    r.row.style.opacity = has ? 1 : .35; r.rng.disabled = r.num.disabled = !has;
+    if (has) r.set(st[k]);
+    if (r.auto) { r.auto.checked = !!(st && st[k + "_auto"]); if (r.auto.checked) r.rng.disabled = r.num.disabled = true; }
+  }
+  $("name").value = st && st.name || ""; showBand(); showZone(); drawCurve();
+}
+function load(b64, state, inf, label) {
+  baseB64 = b64; orig = clone(state); st = clone(state); info = inf;
+  $("fileLabel").textContent = label + (inf.warning ? " — " + inf.warning : "");
+  syncAll(); lastExact = null; refresh(true);
+}
+$("name").addEventListener("input", () => { if (st) { st.name = $("name").value; } });
+$("resetAll").onclick = () => { if (orig) { st = clone(orig); syncAll(); refresh(true); } };
+
+$("openBtn").onclick = () => $("openFile").click();
+$("openFile").onchange = async e => {
+  const f = e.target.files[0]; if (!f) return;
+  const buf = new Uint8Array(await f.arrayBuffer()); let s = ""; buf.forEach(c => s += String.fromCharCode(c));
+  try { const b64 = btoa(s), r = await api("/api/parse", {b64}); load(b64, r.state, r.info, f.name); status(`Opened ${f.name}`); }
+  catch (err) { status(err.message, true); }
+  e.target.value = "";
+};
+$("newBtn").onclick = async () => { const r = await api("/api/template"); r.state.name = "MY LOOK R01"; load(r.b64, r.state, r.info, "blank Flexible Color"); status("Started from a blank Flexible Color profile."); };
+
+async function saveOrDownload(download) {
+  if (!st) return status("Open or start a profile first.", true);
+  const body = {b64: baseB64, state: st, slot: Number($("slot").value), save_dir: cfg.save_dir};
+  try {
+    if (download) {
+      const r = await api("/api/download", body, true), blob = await r.blob(), a = document.createElement("a");
+      a.href = URL.createObjectURL(blob); a.download = `PICCON${String(body.slot).padStart(2, "0")}.NP3`; a.click(); status("Downloaded.");
+    } else {
+      const r = await api("/api/save", body); status("Saved " + r.path);
+      const b = document.createElement("button"); b.textContent = "Show in folder"; b.onclick = () => api("/api/reveal?path=" + encodeURIComponent(r.path)); $("status").appendChild(b);
+    }
+  } catch (err) { status(err.message, true); }
+}
+$("saveBtn").onclick = () => saveOrDownload(false);
+$("dlBtn").onclick = () => saveOrDownload(true);
+
+// ---------- instant preview: the built-in Picture Control model (emu.js) ----------
+// The whole look becomes a 17^3 colour table (physics model of Nikon's pipeline + a small correction net), applied to
+// the blank Flexible Color render of the photo. With NX Studio, the exact render corrects it whenever you stop dragging.
+const lutCache = new Map();
+function lookTable(s) {
+  const key = JSON.stringify(s, (k, v) => (k === "name" || k.endsWith("_auto") || ["sharp", "mid", "clar"].includes(k)) ? undefined : v);
+  let t = lutCache.get(key);
+  if (!t) { t = EMU.lookLUT(s); lutCache.set(key, t); if (lutCache.size > 40) lutCache.delete(lutCache.keys().next().value); }
+  return t;
+}
+function estimate(s) {  // instant estimate of the whole look, from the blank base render
+  const N = 17, S = N - 1, lut = lookTable(s), src = neutralImg.data, n = src.length / 4, out = new Float32Array(n * 3);
+  const sR = N * N * 3, sG = N * 3, sB = 3;
+  for (let i = 0, p = 0; i < n; i++, p += 4) {
+    const fr = Math.min(S - 1e-6, src[p] / 255 * S), fg = Math.min(S - 1e-6, src[p + 1] / 255 * S), fb = Math.min(S - 1e-6, src[p + 2] / 255 * S);
+    const r0 = fr | 0, g0 = fg | 0, b0 = fb | 0, dr = fr - r0, dg = fg - g0, db = fb - b0, o = ((r0 * N + g0) * N + b0) * 3;
+    for (let c = 0; c < 3; c++) {
+      const c00 = lut[o + c] * (1 - db) + lut[o + sB + c] * db, c01 = lut[o + sG + c] * (1 - db) + lut[o + sG + sB + c] * db;
+      const c10 = lut[o + sR + c] * (1 - db) + lut[o + sR + sB + c] * db, c11 = lut[o + sR + sG + c] * (1 - db) + lut[o + sR + sG + sB + c] * db;
+      out[i * 3 + c] = (c00 * (1 - dg) + c01 * dg) * (1 - dr) + (c10 * (1 - dg) + c11 * dg) * dr;
+    }
+  }
+  return out;
+}
+const builtin = () => cfg.engine === "builtin";
+function paint(est, useExact, cls, text) {
+  const w = neutralImg.width, h = neutralImg.height;
+  const outC = $("out"), ctx = outC.getContext("2d"), img = ctx.createImageData(w, h), d = img.data;
+  for (let i = 0, p = 0; p < d.length; i++, p += 4) {
+    for (let c = 0; c < 3; c++) d[p + c] = (useExact ? exact.data[p + c] / 255 + est[i * 3 + c] - exact.est[i * 3 + c] : est[i * 3 + c]) * 255;
+    d[p + 3] = 255;
+  }
+  outC.width = w; outC.height = h; ctx.putImageData(img, 0, 0); badge(cls, text);
+}
+// Last exact render + the model's estimate for its settings: while you drag, show exact + (estimate(now) - estimate(then)),
+// so the model only has to get your latest change right, not the whole look.
+let exact = null;  // {data: Uint8ClampedArray, est: Float32Array, nef, w, h}
+function quickRender() {
+  if (!neutralImg || !st || !EMU.ready()) return;
+  const useExact = !builtin() && exact && exact.nef === nef && exact.w === neutralImg.width && exact.h === neutralImg.height;
+  paint(estimate(st), useExact, "quick", builtin() ? "Built-in engine — approximate preview (sharpening and clarity not shown)"
+    : "Instant estimate — exact render when you stop" + (detailOnly() ? " (detail shows only in the exact render)" : ""));
+}
+const detailOnly = () => st && tplState && ["sharp","mid","clar","sharp_auto","mid_auto","clar_auto"].some(k => st[k] !== undefined && st[k] !== tplState[k]);function badge(cls, text) { const b = $("badge"); b.hidden = false; b.className = cls; b.id = "badge"; b.textContent = text; }
+function showImage(blob, cls, text) {
+  return new Promise(res => { const im = new Image(); im.onload = () => { const c = $("out"); c.width = im.width; c.height = im.height; c.getContext("2d").drawImage(im, 0, 0); URL.revokeObjectURL(im.src); badge(cls, text); res(); }; im.src = URL.createObjectURL(blob); });
+}
+
+// ---------- preview flow ----------
+function changed(key) {
+  if (rows[key]) rows[key].lab.classList.toggle("changed", changedKey(key));
+  if (key.startsWith("bl_")) showBand();
+  if (key.startsWith("gr_")) drawWheel();
+  refresh(false);
+}
+let rafPending = false;
+function refresh(immediateExact) {
+  if (!nef || !st) return;
+  if (holdMode) return;
+  if (!rafPending) { rafPending = true; requestAnimationFrame(() => { rafPending = false; quickRender(); }); }
+  clearTimeout(exactTimer);
+  if (!builtin() && $("exactBtn").classList.contains("on")) exactTimer = setTimeout(exactRender, immediateExact ? 50 : 700);
+}
+async function exactRender() {
+  if (!nef || !st || holdMode || builtin()) return;
+  const my = ++seq; badge("busy", "Rendering with Nikon's engine…");
+  try {
+    const r = await api("/api/render", {b64: baseB64, state: st, nef, mode: "edit", seq: my, width: 1400}, true);
+    if (!r || my !== seq || holdMode) return;
+    const sent = clone(st); await showImage(await r.blob(), "exact", "Exact (Nikon engine)"); status("");
+    const c = $("out"); if (neutralImg && c.width === neutralImg.width && c.height === neutralImg.height)
+      exact = {data: c.getContext("2d").getImageData(0, 0, c.width, c.height).data, est: estimate(sent), nef, w: c.width, h: c.height};
+  } catch (err) { if (my === seq) { badge("quick", "Exact render failed"); status(err.message, true); } }
+}
+async function holdView(mode, on) {
+  if (!nef || !st) return;
+  if (on) {
+    holdMode = mode; clearTimeout(exactTimer); seq++;
+    if (builtin()) {  // computed here: "before" = the profile as opened, "no look" = the blank base itself
+      if (!neutralImg) return;
+      if (mode === "original") paint(estimate(orig), false, "quick", "Before: file as opened (built-in engine, approximate)");
+      else { const c = $("out"); c.width = neutralImg.width; c.height = neutralImg.height; c.getContext("2d").putImageData(neutralImg, 0, 0); badge("quick", "No look (blank Flexible Color, built-in engine)"); }
+      return;
+    }
+    badge("busy", mode === "original" ? "Before (file as opened)…" : "No look…");
+    try { const r = await api("/api/render", {b64: baseB64, state: st, nef, mode, width: 1400}, true);
+      if (holdMode === mode) await showImage(await r.blob(), "exact", mode === "original" ? "Before: file as opened" : "No look (blank Flexible Color)"); } catch (e) { status(e.message, true); }
+  } else { holdMode = null; refresh(true); }
+}
+for (const [id, mode] of [["cmpBtn", "original"], ["neutralBtn", "neutral"]]) {
+  $(id).addEventListener("pointerdown", () => holdView(mode, true));
+  $(id).addEventListener("pointerup", () => holdView(mode, false));
+  $(id).addEventListener("pointerleave", () => holdMode === mode && holdView(mode, false));
+}
+$("exactBtn").onclick = () => { $("exactBtn").classList.toggle("on"); if ($("exactBtn").classList.contains("on")) refresh(true); };
+
+async function pickNef(path) {
+  nef = path; exact = null; if (!path) return;
+  $("hint").hidden = true; $("out").hidden = false; badge("busy", builtin() ? "Decoding this photo…" : "Preparing this photo (one-time Nikon render)…");
+  try {
+    const r = await api("/api/render", {b64: baseB64 || tplB64, state: {}, nef, mode: "base", width: 1400}, true);
+    const blob = await r.blob(), bmp = await createImageBitmap(blob);
+    const c = new OffscreenCanvas(bmp.width, bmp.height), x = c.getContext("2d"); x.drawImage(bmp, 0, 0);
+    neutralImg = x.getImageData(0, 0, bmp.width, bmp.height);
+    if (st) refresh(true); else { await showImage(blob, "exact", "No look — open or start a profile"); }
+  } catch (err) { status(err.message, true); badge("quick", "Couldn't render this file"); }
+}
+async function listNefs(dir) {
+  try {
+    const r = await api("/api/nefs?dir=" + encodeURIComponent(dir)); const sel = $("nefList");
+    sel.length = 1; r.files.forEach(f => sel.add(new Option(f, r.dir.replace(/[\\/]$/, "") + "\\" + f)));
+    status(`${r.files.length} NEF files in that folder.`);
+  } catch (err) { status(err.message, true); }
+}
+$("nefDir").addEventListener("keydown", e => { if (e.key === "Enter") listNefs($("nefDir").value); });
+$("nefList").onchange = () => pickNef($("nefList").value);
+
+// ---------- start ----------
+let cfg = {}, tplB64 = null;
+(async () => {
+  cfg = await api("/api/config");
+  $("ver").textContent = "v" + cfg.version;
+  api("/api/update").then(u => {
+    if (u && u.newer) { const e = $("update"); e.hidden = false; e.textContent = `Update available: ${u.latest} — click to download`; e.title = u.notes || ""; e.onclick = () => api("/api/open?url=" + encodeURIComponent(u.url)); }
+  }).catch(() => {});
+  const t = await api("/api/template"); tplB64 = t.b64; tplState = t.state; 
+  try { await EMU.load(); } catch (e) { status("The preview model didn't load: " + e.message, true); }
+  if (builtin()) {
+    $("exactBtn").hidden = true;
+    $("hint").innerHTML = "Open an NP3 (or start blank), then paste a folder of NEFs above and pick one.<br>Previews come from the built-in engine: close to Nikon's look, but approximate." + (cfg.saveprocess ? "" : " Install NX Studio (free from Nikon) for exact previews.");
+  }
+  if (cfg.saveprocess) {
+    const e = $("engineBtn"); e.hidden = false; e.textContent = builtin() ? "Engine: built-in" : "Engine: NX Studio";
+    e.onclick = async () => { await api("/api/engine", {engine: builtin() ? "nx" : "builtin"}); location.reload(); };
+  }
+  if (cfg.web) {  // web / iPad build: pick photos from Files, save by download, no NX Studio
+    $("nefDir").hidden = $("nefList").hidden = true; document.querySelector("#bar .small").hidden = true;
+    $("saveBtn").hidden = true; $("dlBtn").textContent = "Save NP3"; $("dlBtn").classList.add("primary");
+    $("photoBtn").hidden = false; $("photoBtn").onclick = () => $("photoFile").click();
+    $("photoFile").onchange = e => { const f = e.target.files[0]; if (f) { pickNef(NP3_LOCAL.addPhoto(f)); status(f.name); } e.target.value = ""; };
+    $("hint").innerHTML = "Open an NP3 (or start blank), then choose a NEF photo.<br>Everything runs on this device; your photos aren't uploaded. Previews come from the built-in engine: close to Nikon's look, but approximate.";
+    if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+  } else if (!cfg.saveprocess) status("NX Studio isn't installed: using the built-in engine (approximate previews). Editing and saving work fully.");
+  if (cfg.nef_dir) { $("nefDir").value = cfg.nef_dir; listNefs(cfg.nef_dir); }
+  syncAll();
+})();
+</script>
+</body>
+</html>

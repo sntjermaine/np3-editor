@@ -1,0 +1,387 @@
+"""NP3 Editor - edit Nikon Flexible Color Picture Controls (.NP3) with live previews through NX Studio's engine.
+
+Run from source:  python app.py   (app window; add --browser to use the web browser instead)
+Built app:        "NP3 Editor.exe"
+Only listens on this computer (127.0.0.1). Saves new files; never overwrites anything.
+"""
+import base64, hashlib, io, json, os, subprocess, sys, tempfile, threading, time, webbrowser
+from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+from urllib.parse import urlparse, parse_qs
+from xml.sax.saxutils import escape
+import numpy as np, tifffile
+from PIL import Image
+import np3format as F
+
+VERSION = "0.2.0"
+UPDATE_REPO = "sntjermaine/np3-editor"   # "owner/repo" on GitHub once it's released; empty = update check off
+
+FROZEN = getattr(sys, "frozen", False)
+HERE = os.path.dirname(os.path.abspath(__file__))
+RES = getattr(sys, "_MEIPASS", HERE)                # bundled read-only files (page, template, calibration)
+IS_WIN = sys.platform == "win32"
+if FROZEN:  # the built app keeps your files outside the program
+    DATA = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "NP3 Editor")
+    SAVE_DIR = os.path.join(os.path.expanduser("~"), "Documents", "NP3 Editor")
+else:
+    DATA, SAVE_DIR = HERE, os.path.join(HERE, "saved")
+os.makedirs(DATA, exist_ok=True)
+PORT = 8765
+TEMPLATE = os.path.join(RES, "template.NP3")
+SETTINGS = os.path.join(DATA, "settings.json")
+
+
+def find_saveprocess():
+    if os.environ.get("NP3FIT_SAVEPROCESS"):
+        return os.environ["NP3FIT_SAVEPROCESS"]
+    if IS_WIN:
+        for base in (os.environ.get("ProgramFiles", r"C:\Program Files"), os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")):
+            for d in ("NXStudio", "NX Studio"):
+                p = os.path.join(base, "Nikon", d, "SaveProcess.exe")
+                if os.path.exists(p):
+                    return p
+        return None
+    p = "/Applications/Nikon Software/NX Studio/NX Studio.app/Contents/MacOS/SaveProcess"
+    return p if os.path.exists(p) else None
+
+
+SAVEPROCESS = find_saveprocess()
+
+
+def load_settings():
+    s = {"nef_dir": "", "save_dir": SAVE_DIR}
+    try:
+        s.update(json.load(open(SETTINGS, encoding="utf-8")))
+    except Exception:
+        pass
+    return s
+
+
+def store_settings(**kw):
+    s = load_settings(); s.update(kw)
+    json.dump(s, open(SETTINGS, "w", encoding="utf-8"), indent=1)
+
+
+def sidecar(np3):
+    s = base64.b64encode(np3).decode()
+    lines = [s[i:i + 60] for i in range(0, len(s), 60)]
+    blob = "\n".join(lines) + "\n"
+    user = ('<userData><filter id="nikon::PictureControl"><active>true</active><parameters><Export>'
+            f'<ExportData>{blob}</ExportData><ExportDataSize>{len(s) + len(lines)}</ExportDataSize></Export>'
+            '<SelectedPictureControl>0</SelectedPictureControl><AutoContrast>255</AutoContrast><AutoSaturation>255</AutoSaturation>'
+            '<SelectedPictureControlVersion2>0</SelectedPictureControlVersion2><SavedPicConProcess>0</SavedPicConProcess>'
+            '<PictureControl>16</PictureControl></parameters></filter></userData>')
+    esc = escape(user).replace("\n", "&#xA;")
+    return f'''<?xpacket begin="\ufeff" id="W5M0MpCehiHzreSzNTczkc9d"?>
+<x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="XMP Core 5.5.0">
+   <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+      <rdf:Description rdf:about="" xmlns:sdc="http://ns.nikon.com/sdc/1.0/" xmlns:ast="http://ns.nikon.com/asteroid/1.0/" xmlns:astype="http://ns.nikon.com/asteroid/Types/1.0/" xmlns:nine="http://ns.nikon.com/nine/1.0/">
+         <sdc:about>nikon sidecar/1.0</sdc:about>
+         <sdc:version>1.1.0</sdc:version>
+         <sdc:appversion>1.10 M</sdc:appversion>
+         <sdc:appname>NX Studio</sdc:appname>
+         <ast:about>core-asteroid-tags</ast:about>
+         <ast:version>11.0.0.3000</ast:version>
+         <nine:about>nine-tags</nine:about>
+         <nine:version>2.0.0</nine:version>
+         <nine:NineEdits>{esc}</nine:NineEdits>
+      </rdf:Description>
+   </rdf:RDF>
+</x:xmpmeta>
+<?xpacket end="w"?>'''
+
+
+RENDER_LOCK = threading.Lock()
+LATEST = {"seq": 0}
+CACHE = {}  # (nef, mtime, np3 hash, width) -> jpeg bytes
+WORK = tempfile.mkdtemp(prefix="np3editor_")
+
+
+def render_jpeg(nef, np3, width):
+    key = (nef, os.path.getmtime(nef), hashlib.sha1(np3).hexdigest(), width)
+    if key in CACHE:
+        return CACHE[key]
+    if not SAVEPROCESS:
+        raise RuntimeError("NX Studio's SaveProcess wasn't found. Install NX Studio (free from Nikon) to get previews.")
+    with tempfile.TemporaryDirectory(dir=WORK, ignore_cleanup_errors=True) as d:
+        out, sc, job = (os.path.join(d, n) for n in ("o.tif", "s.nksc", "j.hyd"))
+        open(sc, "w", encoding="utf8").write(sidecar(np3))
+        lines = [f"InputFile={os.path.abspath(nef)}", f"OutputFile={out}", f"SidecarFile={sc}", "Format=FileType_TIFF", "TiffOption=ColorType_RGB16",
+                 "JpegQuality=100", f"ConvertWidth={width}", f"ConvertHeight={width}", "ConvertTosRGB=1", "UsePreview=0", "ApplicationName=NX_Studio",
+                 "DevelopColorMode=0", "UpScaleRawSize=0", "DynamicRange=0", "HeifOption=0", "IsUseRGBProfileInstead=0", "TaskTypeSet=0"]
+        open(job, "w", encoding="utf8").write("\n".join(lines) + "\n")
+        kw = dict(creationflags=subprocess.CREATE_NO_WINDOW) if IS_WIN else {}
+        for attempt in range(3):
+            subprocess.run([SAVEPROCESS, "TCJ", job], capture_output=True, timeout=300, **kw)
+            if os.path.exists(out):
+                break
+            time.sleep(1 + attempt)
+        else:
+            raise RuntimeError("NX Studio didn't produce an image for this file.")
+        img = tifffile.imread(out)
+    img = (img.astype(np.float32) / 257).round().clip(0, 255).astype(np.uint8)
+    buf = io.BytesIO(); Image.fromarray(img[..., :3]).save(buf, "JPEG", quality=90)
+    data = buf.getvalue()
+    if len(CACHE) > 60:
+        CACHE.pop(next(iter(CACHE)))
+    CACHE[key] = data
+    return data
+
+
+# ---------- built-in engine (no NX Studio): LibRaw decode + a fitted table to NX's blank Flexible Color render ----------
+RAW_LUT = {}
+
+
+def raw_lut():
+    if "lut" not in RAW_LUT:
+        n = json.load(open(os.path.join(RES, "raw_lut.json")))["n"]
+        RAW_LUT["lut"] = np.fromfile(os.path.join(RES, "raw_lut.bin"), np.float32).reshape(n, n, n, 3)
+    return RAW_LUT["lut"]
+
+
+def _trilinear(lut, u):
+    n = lut.shape[0]; shp = u.shape; u = np.clip(u, 0, 1).reshape(-1, 3) * (n - 1)
+    i = np.minimum(u.astype(np.int32), n - 2); t = (u - i).astype(np.float32); out = np.zeros_like(t)
+    for dr in (0, 1):
+        for dg in (0, 1):
+            for db in (0, 1):
+                w = (t[:, 0] if dr else 1 - t[:, 0]) * (t[:, 1] if dg else 1 - t[:, 1]) * (t[:, 2] if db else 1 - t[:, 2])
+                out += w[:, None] * lut[i[:, 0] + dr, i[:, 1] + dg, i[:, 2] + db]
+    return out.reshape(shp)
+
+
+def builtin_base_jpeg(nef, width):
+    """Blank Flexible Color look without NX Studio: approximate (about 1-2 dE from Nikon's render on most photos)."""
+    key = ("builtin", nef, os.path.getmtime(nef), width)
+    if key in CACHE:
+        return CACHE[key]
+    import rawpy
+    with rawpy.imread(nef) as r:  # same decode as tools/raw_pairs.py, but in the camera's orientation
+        img = r.postprocess(use_camera_wb=True, half_size=True, no_auto_bright=True, gamma=(1, 1), output_bps=16,
+                            output_color=rawpy.ColorSpace.sRGB)
+    lin = img.astype(np.float32) / 65535
+    f = max(1, max(lin.shape[:2]) // width)
+    if f > 1:  # box-average in linear light before the table
+        h, w = lin.shape[0] // f * f, lin.shape[1] // f * f
+        lin = lin[:h, :w].reshape(h // f, f, w // f, f, 3).mean((1, 3))
+    enc = np.where(lin <= .0031308, lin * 12.92, 1.055 * np.power(np.maximum(lin, 0), 1 / 2.4) - .055)
+    out = (_trilinear(raw_lut(), enc) * 255).round().clip(0, 255).astype(np.uint8)
+    im = Image.fromarray(out)
+    if max(im.size) > width:
+        im.thumbnail((width, width), Image.LANCZOS)
+    buf = io.BytesIO(); im.save(buf, "JPEG", quality=92)
+    data = buf.getvalue()
+    if len(CACHE) > 60:
+        CACHE.pop(next(iter(CACHE)))
+    CACHE[key] = data
+    return data
+
+
+def engine():
+    """'nx' = NX Studio renders exact previews; 'builtin' = everything approximated here (no NX needed)."""
+    if not SAVEPROCESS or os.environ.get("NP3_ENGINE") == "builtin" or load_settings().get("engine") == "builtin":
+        return "builtin"
+    return "nx"
+
+
+UPDATE = {}
+
+
+def _ver(v):
+    return tuple(int(x) for x in "".join(c if c.isdigit() or c == "." else " " for c in v).split()[0].split(".") if x != "")
+
+
+def check_update():
+    """Ask GitHub for the latest release. Only the public release list is read; nothing about you is sent."""
+    if not UPDATE_REPO:
+        return {"enabled": False, "current": VERSION}
+    if "result" in UPDATE and time.time() - UPDATE["t"] < 3600:
+        return UPDATE["result"]
+    res = {"enabled": True, "current": VERSION, "newer": False}
+    try:
+        import urllib.request
+        req = urllib.request.Request(f"https://api.github.com/repos/{UPDATE_REPO}/releases/latest",
+                                     headers={"Accept": "application/vnd.github+json", "User-Agent": "NP3-Editor"})
+        rel = json.loads(urllib.request.urlopen(req, timeout=5).read())
+        tag = rel.get("tag_name", "")
+        res.update(latest=tag, url=rel.get("html_url"), notes=(rel.get("body") or "")[:800], newer=_ver(tag) > _ver(VERSION))
+    except Exception as e:
+        res["error"] = str(e)
+    UPDATE.update(result=res, t=time.time())
+    return res
+
+
+def unique_dir(path):
+    if not os.path.exists(path):
+        return path
+    i = 2
+    while os.path.exists(f"{path}_{i}"):
+        i += 1
+    return f"{path}_{i}"
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def send(self, code, body, ctype="application/json", headers=None):
+        if isinstance(body, (dict, list)):
+            body = json.dumps(body).encode()
+        elif isinstance(body, str):
+            body = body.encode()
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        for k, v in (headers or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def body(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        return json.loads(self.rfile.read(n) or b"{}")
+
+    def do_GET(self):
+        u = urlparse(self.path)
+        q = parse_qs(u.query)
+        try:
+            if u.path == "/":
+                return self.send(200, open(os.path.join(RES, "index.html"), "rb").read(), "text/html; charset=utf-8")
+            if u.path in ("/emu.js", "/emu_params.json", "/emu_nn.json"):
+                p = os.path.join(RES, u.path[1:])
+                if not os.path.exists(p):
+                    return self.send(404, {"error": "missing " + u.path[1:]})
+                return self.send(200, open(p, "rb").read(), "text/javascript" if p.endswith(".js") else "application/json")
+            if u.path == "/api/config":
+                s = load_settings()
+                return self.send(200, {"saveprocess": bool(SAVEPROCESS), "engine": engine(), "nef_dir": s["nef_dir"],
+                                       "save_dir": s["save_dir"], "version": VERSION})
+            if u.path == "/api/update":
+                return self.send(200, check_update())
+            if u.path == "/api/open":  # only GitHub links, opened in the normal browser
+                link = q.get("url", [""])[0]
+                if UPDATE_REPO and link.startswith(f"https://github.com/{UPDATE_REPO}/"):
+                    webbrowser.open(link)
+                return self.send(200, {"ok": True})
+            if u.path == "/api/reveal":
+                p = q.get("path", [""])[0]
+                p = p if os.path.exists(p) else load_settings()["save_dir"]
+                os.makedirs(p, exist_ok=True) if not os.path.exists(p) else None
+                if IS_WIN:
+                    subprocess.Popen(["explorer", "/select,", p] if os.path.isfile(p) else ["explorer", p])
+                return self.send(200, {"ok": True})
+            if u.path == "/api/template":  # a truly blank Flexible Color (every colour control neutral, straight curve)
+                b = F.build(open(TEMPLATE, "rb").read(), F.BLANK)
+                st, info = F.parse(b)
+                return self.send(200, {"b64": base64.b64encode(b).decode(), "state": st, "info": info, "file": "template.NP3"})
+            if u.path == "/api/nefs":
+                d = q.get("dir", [""])[0].strip().strip('"')
+                if not os.path.isdir(d):
+                    return self.send(400, {"error": "That folder doesn't exist."})
+                files = sorted(f for f in os.listdir(d) if f.lower().endswith(".nef"))
+                store_settings(nef_dir=d)
+                return self.send(200, {"dir": d, "files": files})
+        except Exception as e:
+            return self.send(500, {"error": str(e)})
+        self.send(404, {"error": "not found"})
+
+    def do_POST(self):
+        u = urlparse(self.path)
+        try:
+            j = self.body()
+            if u.path == "/api/parse":
+                b = base64.b64decode(j["b64"])
+                st, info = F.parse(b)
+                if "blender" not in info["has"]:
+                    info["warning"] = "This isn't a Flexible Color profile, so only some controls can be edited."
+                return self.send(200, {"state": st, "info": info})
+            if u.path == "/api/simplify":
+                return self.send(200, {"curve": F.simplify_points(j["curve"], int(j.get("n", 7)))})
+            if u.path == "/api/lut":
+                return self.send(200, {"lut": F.curve_lut(j["curve"]).round(4).tolist()})
+            if u.path == "/api/engine":  # switch between NX Studio previews and the built-in engine
+                want = j.get("engine")
+                if want not in ("nx", "builtin"):
+                    return self.send(400, {"error": "engine must be nx or builtin"})
+                store_settings(engine=want)
+                return self.send(200, {"engine": engine()})
+            base = base64.b64decode(j["b64"])
+            if u.path == "/api/render":
+                seq = int(j.get("seq", 0)); LATEST["seq"] = max(LATEST["seq"], seq)
+                nef = j["nef"]
+                if not os.path.isfile(nef):
+                    return self.send(400, {"error": "Pick a NEF to preview."})
+                mode = j.get("mode")
+                if engine() == "builtin":
+                    if mode != "base":
+                        return self.send(409, {"error": "Exact renders need NX Studio; the built-in engine previews in the page."})
+                    return self.send(200, builtin_base_jpeg(nef, int(j.get("width", 1400))), "image/jpeg")
+                if mode == "original":
+                    np3 = base
+                elif mode in ("neutral", "base"):  # blank Flexible Color: "no look", and the instant preview's start
+                    np3 = F.build(open(TEMPLATE, "rb").read(), F.BLANK)
+                else:
+                    np3 = F.build(base, j["state"])
+                with RENDER_LOCK:
+                    if seq and seq < LATEST["seq"] and j.get("mode") == "edit":
+                        return self.send(204, b"")  # a newer edit is waiting; skip this one
+                    data = render_jpeg(nef, np3, int(j.get("width", 1400)))
+                return self.send(200, data, "image/jpeg")
+            if u.path == "/api/download":
+                out = F.build(base, j["state"])
+                return self.send(200, out, "application/octet-stream", {"Content-Disposition": 'attachment; filename="PICCON%02d.NP3"' % int(j.get("slot", 1))})
+            if u.path == "/api/save":
+                out = F.build(base, j["state"])
+                slot = int(j.get("slot", 1))
+                if not 1 <= slot <= 99:
+                    return self.send(400, {"error": "Slot must be 1-99."})
+                root = (j.get("save_dir") or SAVE_DIR).strip().strip('"')
+                name = F.parse(out)[0].get("name", "PROFILE")
+                safe = "".join(c if c.isalnum() or c in " -_+." else "_" for c in name).strip() or "PROFILE"
+                d = unique_dir(os.path.join(root, safe))
+                os.makedirs(os.path.join(d, "NIKON", "CUSTOMPC"))
+                p = os.path.join(d, "NIKON", "CUSTOMPC", f"PICCON{slot:02d}.NP3")
+                with open(p, "xb") as f:
+                    f.write(out)
+                json.dump({"name": name, "slot": slot, "settings": F.parse(out)[0]}, open(os.path.join(d, "settings.json"), "x", encoding="utf-8"), indent=1)
+                store_settings(save_dir=root)
+                return self.send(200, {"path": p})
+        except ValueError as e:
+            return self.send(400, {"error": str(e)})
+        except Exception as e:
+            return self.send(500, {"error": f"{type(e).__name__}: {e}"})
+        self.send(404, {"error": "not found"})
+
+
+def main():
+    try:
+        srv = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    except OSError:  # port busy (another copy running?) - take any free one
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    srv.daemon_threads = True
+    url = f"http://127.0.0.1:{srv.server_address[1]}"
+    print(f"NP3 Editor {VERSION} running at {url}")
+    if "--no-browser" in sys.argv:
+        return srv.serve_forever()
+    if "--browser" not in sys.argv:
+        try:
+            import webview
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            try:
+                webview.settings["ALLOW_DOWNLOADS"] = True
+            except Exception:
+                pass
+            webview.create_window(f"NP3 Editor {VERSION}", url, width=1500, height=950, min_size=(1000, 650), background_color="#141414")
+            webview.start()
+            return
+        except Exception as e:
+            print("App window unavailable, using the browser:", e)
+    threading.Timer(0.8, lambda: webbrowser.open(url)).start()
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,7 @@
+{
+ "n": 33,
+ "camera": "Nikon Zf",
+ "input": "sRGB-encoded LibRaw decode (camera WB, linear sRGB primaries, no auto bright)",
+ "output": "NX Studio blank Flexible Color, straight curve",
+ "order": "[r][g][b]"
+}
