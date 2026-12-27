@@ -7,6 +7,15 @@ updates the preview instantly while you drag, and (with NX Studio installed) sho
 engine when you stop. Without NX Studio it still works, using its own built-in engine for approximate previews.
 It saves a new `NIKON\CUSTOMPC\PICCONnn.NP3` that you copy to the SD card.
 
+## Get it
+
+| | |
+|---|---|
+| **iPad / iPhone / any browser** | **[Open NP3 Editor](https://sntjermaine.github.io/np3-editor/)**: in Safari, tap Share > **Add to Home Screen** to install it as an app. Runs offline; photos never leave your device. |
+| **Windows** | Download **NP3 Editor.exe** from [Releases](https://github.com/sntjermaine/np3-editor/releases). |
+
+Don't download the code files above (the green **Code** button); those are the source, not the app.
+
 ## Requirements
 
 - Windows 10/11
