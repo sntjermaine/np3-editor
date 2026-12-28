@@ -60,7 +60,12 @@ canvas { display:block; }
 .sw { width:28px; height:22px; border-radius:4px; border:1px solid #555; flex:none; background:repeating-conic-gradient(#333 0 25%,#222 0 50%) 0 0/8px 8px; }
 .mrow input[type=text] { width:78px; font-family:ui-monospace,Consolas,monospace; }
 input[type=color] { width:32px; height:24px; padding:0; border:1px solid #555; border-radius:4px; background:none; flex:none; }
-#matchInfo { min-height:15px; } #matchInfo.warn { color:var(--accent); }
+#matchInfo { min-height:15px; }
+#pins { display:flex; flex-wrap:wrap; gap:5px; margin:4px 0; }
+.pin { display:inline-flex; align-items:center; gap:3px; background:#232323; border:1px solid #383838; border-radius:12px; padding:2px 4px 2px 7px; font-size:11px; color:var(--dim); }
+.pin .s { width:14px; height:14px; border-radius:3px; border:1px solid #555; }
+.pin button { padding:0 5px; border:none; background:none; color:var(--dim); font-size:13px; line-height:1; }
+.pinMark { position:absolute; width:18px; height:18px; margin:-9px 0 0 -9px; border:2px solid var(--accent); border-radius:50%; pointer-events:none; color:#fff; font:700 10px/14px system-ui; text-align:center; text-shadow:0 0 3px #000; } #matchInfo.warn { color:var(--accent); }
 #out.picking { cursor:crosshair; }
 #out.split { cursor:ew-resize; touch-action:none; }
 #pickMark { position:absolute; width:16px; height:16px; margin:-8px 0 0 -8px; border:2px solid #fff; border-radius:50%; box-shadow:0 0 0 1px #000a; pointer-events:none; }
@@ -115,6 +120,9 @@ input[type=color] { width:32px; height:24px; padding:0; border:1px solid #555; b
         <div class="mrow"><span class="lbl">To</span><input type="color" id="toColor" title="the colour you want">
           <input type="text" id="toHex" placeholder="#rrggbb">
           <button id="matchBtn" class="primary">Match</button><button id="undoMatch" disabled title="put the Color Blender back as it was before Match">Undo</button></div>
+        <div class="mrow"><button id="pinBtn" title="add this From → To pair to the list">Pin</button><button id="keepBtn" title="pin this colour to stay as it looks now">Keep</button>
+          <span class="small" id="pinNote">Pin several colours and Match solves them together.</span></div>
+        <div id="pins"></div>
         <div class="small" id="matchInfo">Pick a colour in the photo, choose what it should become, then Match.</div>
       </div>
     </section>
@@ -404,6 +412,21 @@ function lookTable(s) {
   if (!t) { t = EMU.lookLUT(s); lutCache.set(key, t); if (lutCache.size > 40) lutCache.delete(lutCache.keys().next().value); }
   return t;
 }
+function patchAt(pt) {  // the 5x5 blank-render pixels around pt (what a pick averages)
+  const w = neutralImg.width, h = neutralImg.height, d = neutralImg.data, out = [];
+  for (let j = -2; j <= 2; j++) for (let i = -2; i <= 2; i++) { const x = Math.min(w - 1, Math.max(0, pt[0] + i)), y = Math.min(h - 1, Math.max(0, pt[1] + j)), p = (y * w + x) * 4; out.push([d[p] / 255, d[p + 1] / 255, d[p + 2] / 255]); }
+  return out;
+}
+// what the preview shows for a picked spot: the table applied to each pixel of its patch, averaged (on uneven patches
+// that differs from the table applied to the average colour, a lot when a big slider change hits an edge)
+function lutSpot(s, q) {
+  if (!q.pt || !neutralImg) return lutAt(s, q.src);
+  const px = q.px || (q.px = patchAt(q.pt)), m = [0, 0, 0];
+  for (const c of px) { const v = lutAt(s, c); m[0] += v[0]; m[1] += v[1]; m[2] += v[2]; }
+  return m.map(v => v / px.length);
+}
+const repsOf = q => q.reps || (q.reps = q.pt && neutralImg ? EMU.patchReps(q.px || (q.px = patchAt(q.pt))) : [{c: q.src, w: 1}]);
+const modelSpot = (s2, q) => EMU.spotOf(EMU.settings(s2), repsOf(q));
 function lutAt(s, rgb) {  // one colour through the preview table, the same interpolation as estimate()
   const N = 17, S = N - 1, lut = lookTable(s), f = rgb.map(v => Math.min(S - 1e-6, Math.max(0, v) * S)), i0 = f.map(v => v | 0), d = f.map((v, i) => v - i0[i]);
   const out = [0, 0, 0];
@@ -458,7 +481,7 @@ function parseHex(t) {
   return /^[0-9a-f]{6}$/i.test(t) ? [0, 2, 4].map(i => parseInt(t.slice(i, i + 2), 16) / 255) : null;
 }
 // src = the colour in the blank render; pt = where it was picked (image pixels), null when typed
-const M = {src: null, pt: null, shown: null, undo: null, picking: false};
+const M = {src: null, pt: null, shown: null, undo: null, picking: false, pins: []};
 function sampleAt(data, w, h, x, y) {  // 5x5 average
   const s = [0, 0, 0]; let n = 0;
   for (let j = -2; j <= 2; j++) for (let i = -2; i <= 2; i++) {
@@ -467,22 +490,55 @@ function sampleAt(data, w, h, x, y) {  // 5x5 average
   }
   return s.map(v => v / n);
 }
-function shownAt(pt) { const c = cur; if (!c.width || pt[0] >= c.width || pt[1] >= c.height) return null; return sampleAt(c.getContext("2d").getImageData(0, 0, c.width, c.height).data, c.width, c.height, pt[0], pt[1]); }
-function matchClear() { M.src = M.pt = M.shown = null; $("pickMark").hidden = true; $("swFrom").style.background = ""; $("fromHex").value = ""; }
+function shownAt(pt) {  // 5x5 average of the current render (not the split view) around pt
+  const c = cur; if (!c.width || pt[0] >= c.width || pt[1] >= c.height) return null;
+  const x0 = Math.max(0, pt[0] - 2), y0 = Math.max(0, pt[1] - 2), w = Math.min(c.width, pt[0] + 3) - x0, h = Math.min(c.height, pt[1] + 3) - y0;
+  return sampleAt(c.getContext("2d").getImageData(x0, y0, w, h).data, w, h, pt[0] - x0, pt[1] - y0);
+}
+function matchClear() { M.pins = []; renderPins(); M.src = M.pt = M.shown = null; $("pickMark").hidden = true; $("swFrom").style.background = ""; $("fromHex").value = ""; }
 function placeMark() {
   const m = $("pickMark"), c = $("out"); if (!M.pt || c.hidden || !c.width) { m.hidden = true; return; }
   const cb = c.getBoundingClientRect(), vb = $("view").getBoundingClientRect();
   m.style.left = (cb.left - vb.left + (M.pt[0] + .5) * cb.width / c.width) + "px"; m.style.top = (cb.top - vb.top + (M.pt[1] + .5) * cb.height / c.height) + "px"; m.hidden = false;
+  placePins();
 }
+function placePins() {
+  document.querySelectorAll(".pinMark").forEach(e => e.remove());
+  const c = $("out"); if (c.hidden || !c.width) return;
+  const cb = c.getBoundingClientRect(), vb = $("view").getBoundingClientRect();
+  M.pins.forEach((q, i) => { if (!q.pt) return; const e = document.createElement("div"); e.className = "pinMark"; e.textContent = i + 1;
+    e.style.left = (cb.left - vb.left + (q.pt[0] + .5) * cb.width / c.width) + "px"; e.style.top = (cb.top - vb.top + (q.pt[1] + .5) * cb.height / c.height) + "px"; $("view").appendChild(e); });
+}
+const pinShown = q => (q.pt && shownAt(q.pt)) || EMU.colorOf(EMU.settings(st), q.src);
+function renderPins() {
+  const box = $("pins"); box.innerHTML = "";
+  (M.pins || []).forEach((q, i) => {
+    const d = document.createElement("span"); d.className = "pin";
+    const now = st && EMU.ready() ? hexOf(pinShown(q)) : "#000";
+    d.innerHTML = `${i + 1} <span class="s" style="background:${now}"></span>${q.keep ? "keep" : `→ <span class="s" style="background:${hexOf(q.target)}"></span>`}<button title="remove">×</button>`;
+    d.querySelector("button").onclick = () => { M.pins.splice(i, 1); renderPins(); placePins(); };
+    box.appendChild(d);
+  });
+  $("matchBtn").textContent = M.pins && M.pins.length ? `Match ${M.pins.length + (M.src && !pinnedNow() ? 1 : 0)}` : "Match";
+  placePins();
+}
+const pinnedNow = () => M.pins.some(q => q.src === M.src);
 window.addEventListener("resize", placeMark);
 function matchShown() {  // after every repaint: what the photo shows at the picked spot right now
-  if (!M.src) return;
+  if (!M.src) { if (M.pins.length) renderPins(); return; }
   if (M.pt && !holdMode) { const v = shownAt(M.pt); if (v) M.shown = v; }
   else if (!M.pt && st && EMU.ready()) M.shown = EMU.colorOf(EMU.settings(st), M.src);
   if (M.report && M.shown && M.pt && !holdMode) {  // after a Match: how close the photo on screen actually is
     const d = EMU.dE00(EMU.rgb2lab(...M.shown), EMU.rgb2lab(...M.report.tgt)), ex = $("badge").className === "exact";
     $("matchInfo").textContent = M.report.text + ` On screen: ΔE ${d.toFixed(1)}` + (ex ? " (exact render)." : builtin() ? "." : " (exact render coming).");
     if (ex || builtin()) M.report = null;
+  }
+  if (M.pins.length) renderPins();
+  if (M.mreport && !holdMode) {  // after a multi Match: how close each pinned spot on screen actually is
+    const ex = $("badge").className === "exact";
+    const d = M.mreport.list.map((q, i) => q.pt ? `${i + 1}: ${EMU.dE00(EMU.rgb2lab(...shownAt(q.pt)), EMU.rgb2lab(...q.target)).toFixed(1)}` : null).filter(Boolean);
+    $("matchInfo").textContent = M.mreport.text + ` On screen: ${d.join(", ")}` + (ex ? " (exact render)." : builtin() ? "." : " (exact render coming).");
+    if (ex || builtin()) M.mreport = null;
   }
   if (M.shown) { $("swFrom").style.background = hexOf(M.shown); if (document.activeElement !== $("fromHex")) $("fromHex").value = hexOf(M.shown); }
   placeMark();
@@ -513,21 +569,68 @@ $("fromHex").addEventListener("change", () => {
 });
 $("toColor").addEventListener("input", () => setTarget(parseHex($("toColor").value)));
 $("toHex").addEventListener("change", () => { const c = parseHex($("toHex").value); if (c) setTarget(c, "text"); else status("Type a colour like #4aa8b0.", true); });
+$("pinBtn").onclick = () => {
+  if (!M.src) return status("Pick a colour in the photo first.", true);
+  const tgt = parseHex($("toHex").value) || parseHex($("toColor").value); if (!tgt) return status("Choose the colour it should become.", true);
+  if (pinnedNow()) return status("That colour is already pinned.", true);
+  M.pins.push({src: M.src, pt: M.pt, target: tgt, keep: false}); renderPins(); status(`Pinned. Pick the next colour, or Match.`);
+};
+$("keepBtn").onclick = () => {
+  if (!M.src || !M.shown) return status("Pick the colour to keep first.", true);
+  if (pinnedNow()) return status("That colour is already pinned.", true);
+  M.pins.push({src: M.src, pt: M.pt, target: M.shown.slice(), keep: true}); renderPins(); status("This colour will stay as it is. Pick the next one, or Match.");
+};
+function matchMulti(list) {
+  // same correction as the single match (screen and preview table on top of the model), per colour
+  const lt0 = list.map(q => lutSpot(st, q)), base = list.map((q, i) => (pinShown(q) || lt0[i]).map((v, k) => v - lt0[i][k]));
+  const off = s2 => list.map((q, i) => { const lt = lutSpot(s2, q), mo = modelSpot(s2, q); return base[i].map((v, k) => v + lt[k] - mo[k]); });
+  let offs = off(st), r;
+  for (let it = 0; it < 3; it++) { r = EMU.solveBlenderMulti(st, list.map((q, i) => ({src: q.src, target: q.target, offset: offs[i], reps: repsOf(q)}))); offs = off({...st, ...r.changes}); }
+  const tr = {...st, ...r.changes}, cl = v => Math.min(1, Math.max(0, v));
+  const after = list.map((q, i) => EMU.dE00(EMU.rgb2lab(...lutSpot(tr, q).map((v, k) => cl(v + base[i][k]))), EMU.rgb2lab(...q.target)));
+  const mean = a => a.reduce((x, y) => x + y, 0) / a.length, info = $("matchInfo"), keys = Object.keys(r.changes);
+  if (!keys.length || mean(after) > mean(r.before) - .3) {
+    const s0 = EMU.settings(st), own = list.map(q => { const w = EMU.bandInfo(s0, q.src).w; return w.indexOf(Math.max(...w)); });
+    const grey = list.map((q, i) => r.guards[i] < .3 ? i + 1 : 0).filter(Boolean);
+    const clash = own.map((b, i) => own.indexOf(b) !== i ? `${own.indexOf(b) + 1} and ${i + 1} (both ${EMU.BANDS[b]})` : "").filter(Boolean);
+    info.className = "small warn";
+    info.textContent = `The Color Blender can't get these colours closer (mean ΔE ${mean(r.before).toFixed(1)}). Nothing changed.` +
+      (clash.length ? ` Pins ${clash.join(", ")} sit in the same band, so they can't go different ways.` : "") +
+      (grey.length ? ` Pin ${grey.join(", ")} is nearly grey, which the Blender barely touches.` : "");
+    return;
+  }
+  M.undo = {}; for (const b of EMU.BANDS) for (const k of ["hue", "chroma", "bright"]) M.undo[`bl_${b}_${k}`] = st[`bl_${b}_${k}`];
+  for (const k of keys) { st[k] = r.changes[k]; rows[k].set(r.changes[k]); rows[k].lab.classList.toggle("changed", changedKey(k)); }
+  showBand(); $("undoMatch").disabled = false; refresh(false); M.report = null;
+  const lbl = {hue: "hue", chroma: "chroma", bright: "brightness"};
+  const desc = keys.map(k => { const [, b, p] = k.split("_"); return `${b} ${lbl[p]} ${r.changes[k] > 0 ? "+" : ""}${r.changes[k]}`; }).join(", ");
+  const worst = Math.max(...after);
+  info.className = "small" + (worst > 6 ? " warn" : "");
+  info.textContent = `${list.length} colours: ` + list.map((q, i) => `${i + 1}: ${r.before[i].toFixed(1)}→${after[i].toFixed(1)}`).join(", ") + ` (ΔE). ${desc}.` +
+    (worst > 6 ? " Some pins pull against each other or are out of the Blender's reach." : "");
+  M.mreport = list.some(q => q.pt) ? {list, text: info.textContent} : null;
+}
 $("matchBtn").onclick = () => {
+  if (st && EMU.ready() && M.pins.length) {
+    const list = M.pins.slice(), tgt = parseHex($("toHex").value) || parseHex($("toColor").value);
+    if (M.src && tgt && !pinnedNow()) list.push({src: M.src, pt: M.pt, target: tgt});
+    if (list.length > 1) { status("Matching " + list.length + " colours…"); setTimeout(() => { matchMulti(list); status(""); renderPins(); }, 20); return; }
+  }
   if (!st) return status("Open or start a profile first.", true);
   if (!EMU.ready()) return status("The preview model is still loading.", true);
   if (!M.src) return status("Pick a colour in the photo first (or type one in From).", true);
   const tgt = parseHex($("toHex").value) || parseHex($("toColor").value); if (!tgt) return status("Choose the colour it should become.", true);
   // The screen shows shown = shown_now - table(now) + table(new), where table = the 17^3 preview LUT; the solver uses the
   // exact model, so re-solve twice with offset = what the table and the screen add on top of the model at the latest answer.
-  const shown = M.shown || lutAt(st, M.src), base = shown.map((v, i) => v - lutAt(st, M.src)[i]);
-  let offset = base.map((v, i) => v + lutAt(st, M.src)[i] - EMU.colorOf(EMU.settings(st), M.src)[i]), r;
+  const spot = {src: M.src, pt: M.pt}, l0 = lutSpot(st, spot);
+  const shown = M.shown || l0, base = shown.map((v, i) => v - l0[i]);
+  let offset = base.map((v, i) => v + l0[i] - modelSpot(st, spot)[i]), r;
   for (let it = 0; it < 3; it++) {
-    r = EMU.solveBlender(st, M.src, tgt, offset);
-    const tr = {...st, ...r.changes}, lt = lutAt(tr, M.src), mo = EMU.colorOf(EMU.settings(tr), M.src);
+    r = EMU.solveBlender(st, M.src, tgt, offset, repsOf(spot));
+    const tr = {...st, ...r.changes}, lt = lutSpot(tr, spot), mo = modelSpot(tr, spot);
     offset = base.map((v, i) => v + lt[i] - mo[i]);
   }
-  { const tr = {...st, ...r.changes}, lt = lutAt(tr, M.src); r.dE = EMU.dE00(EMU.rgb2lab(...lt.map((v, i) => Math.min(1, Math.max(0, v + base[i])))), EMU.rgb2lab(...tgt)); }
+  { const tr = {...st, ...r.changes}, lt = lutSpot(tr, spot); r.dE = EMU.dE00(EMU.rgb2lab(...lt.map((v, i) => Math.min(1, Math.max(0, v + base[i])))), EMU.rgb2lab(...tgt)); }
   const info = $("matchInfo");
   const keys = Object.keys(r.changes);
   if (!keys.length || r.dE > r.before - 1) {
@@ -549,7 +652,7 @@ $("matchBtn").onclick = () => {
 $("undoMatch").onclick = () => {
   if (!M.undo || !st) return;
   for (const k in M.undo) { if (M.undo[k] === undefined) delete st[k]; else st[k] = M.undo[k]; }
-  M.undo = null; M.report = null; $("undoMatch").disabled = true; syncAll(); refresh(false); $("matchInfo").className = "small"; $("matchInfo").textContent = "Undone.";
+  M.undo = null; M.report = M.mreport = null; $("undoMatch").disabled = true; syncAll(); refresh(false); $("matchInfo").className = "small"; $("matchInfo").textContent = "Undone.";
 };
 function tintFrom(c, from) {
   if (!c) return status("Type a colour like #e8a060.", true);

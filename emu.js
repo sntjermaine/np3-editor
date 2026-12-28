@@ -178,10 +178,11 @@ const EMU = (() => {
     return [Math.min(1, Math.max(0, o[0])), Math.min(1, Math.max(0, o[1])), Math.min(1, Math.max(0, o[2]))];
   }
   // colourOf(s, rgb): s = settings(state) (mutate s.bl / s.gr freely between calls); rgb = blank-render colour 0..1
-  function colorOf(s, rgb) {
+  function colorOf(s, rgb) { return colorsOf(s, [rgb])[0]; }
+  function colorsOf(s, list) {  // several colours, one setup
     const pr = prepare(s); let x = null;
     if (NET) { x = new Float64Array(NET.sizes[0]); const g = globalFeatures(s); for (let j = 0; j < g.length; j++) x[10 + j] = g[j]; }
-    return evalPix(rgb[0], rgb[1], rgb[2], s, pr, x);
+    return list.map(rgb => evalPix(rgb[0], rgb[1], rgb[2], s, pr, x));
   }
   // How much each Color Blender band (in BANDS order) acts on this colour, and how much the low-chroma guard lets through.
   function bandInfo(s, rgb) {
@@ -224,13 +225,27 @@ const EMU = (() => {
     return Math.sqrt((dL / SL) ** 2 + (dC / SC) ** 2 + (dH / SH) ** 2 + RT * (dC / SC) * (dH / SH));
   }
 
+  // A picked patch as at most 4 weighted colours (greedy grouping in Lab), so solvers see edges the way the photo has them
+  function patchReps(px) {
+    const labs = px.map(c => rgb2lab(c[0], c[1], c[2])), left = px.map((_, i) => i), reps = [];
+    while (left.length) {
+      const c0 = labs[left[0]], grp = left.filter(i => Math.hypot(labs[i][0] - c0[0], labs[i][1] - c0[1], labs[i][2] - c0[2]) < 5);
+      const m = [0, 0, 0]; for (const i of grp) for (let k = 0; k < 3; k++) m[k] += px[i][k] / grp.length;
+      reps.push({c: m, w: grp.length}); for (const i of grp) left.splice(left.indexOf(i), 1);
+    }
+    reps.sort((a, b) => b.w - a.w); const top = reps.slice(0, 4), tot = top.reduce((a, r) => a + r.w, 0);
+    return top.map(r => ({c: r.c, w: r.w / tot}));
+  }
+  function meanOf(outs, reps) { const m = [0, 0, 0]; outs.forEach((o, i) => { for (let k = 0; k < 3; k++) m[k] += o[k] * reps[i].w; }); return m; }
+  const spotOf = (s, reps) => meanOf(colorsOf(s, reps.map(r => r.c)), reps);
+
   // ---- colour match: set the Color Blender so one colour of the photo becomes another ----
   // src = that colour in the blank render; target = sRGB wanted; offset = what the screen shows minus the model there
   // (the exact render's correction). Pattern search on whole slider steps: the band that owns the colour first, its
   // neighbour too only if that gets clearly closer. A small cost per slider unit keeps moves no bigger than they need be.
-  function solveBlender(st, src, target, offset = [0, 0, 0]) {
+  function solveBlender(st, src, target, offset = [0, 0, 0], reps = null) {
     const tLab = rgb2lab(target[0], target[1], target[2]), cl = v => Math.min(1, Math.max(0, v));
-    const dE = s => { const o = colorOf(s, src); return dE00(rgb2lab(cl(o[0] + offset[0]), cl(o[1] + offset[1]), cl(o[2] + offset[2])), tLab); };
+    const dE = s => { const o = reps ? spotOf(s, reps) : colorOf(s, src); return dE00(rgb2lab(cl(o[0] + offset[0]), cl(o[1] + offset[1]), cl(o[2] + offset[2])), tLab); };
     const s0 = settings(st), info = bandInfo(s0, src), before = dE(s0);
     const ranked = [...Array(8).keys()].sort((a, b) => info.w[b] - info.w[a]);
     function search(bands) {
@@ -257,6 +272,35 @@ const EMU = (() => {
     if (r.dE > 1.5 && info.w[ranked[1]] > .15) { const r2 = search([ranked[0], ranked[1]]); if (r2.dE < r.dE - .75) r = r2; }
     return {...r, before, guard: info.guard, weights: info.w};
   }
+  // Several colours at once: pins = [{src, target, offset}]. Every band that owns one of the colours (and a strong
+  // neighbour) is free; the cost is the mean dE over the pins plus the same small cost per slider unit.
+  function solveBlenderMulti(st, pins) {
+    const cl = v => Math.min(1, Math.max(0, v)), tl = pins.map(q => rgb2lab(q.target[0], q.target[1], q.target[2]));
+    const R = pins.map(q => q.reps || [{c: q.src, w: 1}]), flat = R.flat().map(r => r.c);
+    const dEs = s => { const outs = colorsOf(s, flat); let k = 0;
+      return pins.map((q, i) => { const o = meanOf(outs.slice(k, k += R[i].length), R[i]), f = q.offset || [0, 0, 0]; return dE00(rgb2lab(cl(o[0] + f[0]), cl(o[1] + f[1]), cl(o[2] + f[2])), tl[i]); }); };
+    const s0 = settings(st), before = dEs(s0), bands = new Set(), guards = [];
+    for (const q of pins) {
+      const info = bandInfo(s0, q.src), r = [...Array(8).keys()].sort((a, b) => info.w[b] - info.w[a]); guards.push(info.guard);
+      bands.add(r[0]); if (info.w[r[1]] > .3) bands.add(r[1]);
+    }
+    const s = settings(st), vars = [...bands].sort().flatMap(b => [0, 1, 2].map(k => [b, k])), base = vars.map(([b, k]) => s.bl[b][k]);
+    const f = v => { vars.forEach(([b, k], i) => s.bl[b][k] = v[i]); const e = dEs(s); let pen = 0; v.forEach((x, i) => pen += Math.abs(x - base[i])); return [e.reduce((a, b) => a + b, 0) / e.length + .003 * pen, e]; };
+    let best = null;
+    for (const st0 of [base, base.map(() => 0)]) {
+      let cur = st0.slice(), [fc, ec] = f(cur);
+      for (const step of [40, 20, 10, 5, 2, 1]) for (let it = 0, moved = true; moved && it < 30; it++) {
+        moved = false;
+        for (let i = 0; i < cur.length; i++) for (const d of [step, -step]) {
+          const v = cur.slice(); v[i] = Math.max(-100, Math.min(100, v[i] + d)); if (v[i] === cur[i]) continue;
+          const [fv, ev] = f(v); if (fv < fc - 1e-9) { cur = v; fc = fv; ec = ev; moved = true; }
+        }
+      }
+      if (!best || fc < best.f) best = {f: fc, dE: ec, vals: cur};
+    }
+    const changes = {}; vars.forEach(([b, k], i) => { if (best.vals[i] !== base[i]) changes[`bl_${BANDS[b]}_${["hue", "chroma", "bright"][k]}`] = best.vals[i]; });
+    return {changes, dE: best.dE, before, guards, bands: [...bands].map(b => BANDS[b])};
+  }
   // the blank-render colour that this look turns into `look` (for a typed "from" colour)
   function findSource(st, look) {
     const s = settings(st), tLab = rgb2lab(look[0], look[1], look[2]);
@@ -281,5 +325,5 @@ const EMU = (() => {
     let nn = null; try { nn = await (await fetch("emu_nn.json")).json(); } catch { }
     init(pj, nn);
   }
-  return {load, init, lookLUT, settings, colorOf, solveBlender, findSource, gradeTintAngle, bandInfo, gradeHueFor, dE00, rgb2lab, lab2rgb, BANDS, ready: () => !!P};
+  return {load, init, lookLUT, settings, colorOf, solveBlender, solveBlenderMulti, findSource, patchReps, spotOf, gradeTintAngle, bandInfo, gradeHueFor, dE00, rgb2lab, lab2rgb, BANDS, ready: () => !!P};
 })();
