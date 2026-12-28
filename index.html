@@ -108,7 +108,12 @@ input[type=color] { width:32px; height:24px; padding:0; border:1px solid #555; b
       <div class="mrow"><button id="refBtn" title="a film still, a photo you love, a Fuji JPEG…">Choose reference image…</button><input type="file" id="refFile" accept="image/*" hidden></div>
       <img id="refThumb" hidden alt="">
       <div class="mrow"><span class="small" style="width:56px">Strength</span><input type="range" id="refStr" min="0" max="150" value="100"><span class="small" id="refStrV" style="width:36px">100%</span></div>
+      <div class="mrow"><span class="small" style="width:56px">Match</span><select id="refMode" title="Same scene: the reference shows the same moment as your photo (another camera, or this photo edited elsewhere), so colours are matched pixel by pixel">
+        <option value="auto">Auto (detect same scene)</option><option value="scene">Same scene</option><option value="style">Style only</option></select>
+        <label class="small" title="Same scene from another camera: ignore an overall brightness difference between the two shots"><input type="checkbox" id="refExpo"> match exposure</label></div>
       <div class="mrow"><button id="refApply" class="primary" disabled>Build look</button><button id="refUndo" disabled title="put every slider back as it was before Build look">Undo</button></div>
+      <div class="mrow" id="refPairRow"><button id="refKeep" disabled title="Keep this photo + reference as a same-scene pair. Then open another NEF and its reference: Build look fits every kept pair together, so the look carries over to more photos">Keep this pair</button>
+        <span class="small" id="refKept"></span><button id="refClear" hidden title="forget the kept pairs">Clear</button></div>
       <div class="small" id="refInfo">Drop in any image and the editor reads its style (tones, colour casts, how each colour family is shifted), then sets the curve, saturation, Color Blender and Color Grading to move your photo toward it.</div>
     </section>
     <section>
@@ -736,7 +741,23 @@ $("out").addEventListener("pointermove", e => splitDrag && splitMove(e));
 $("out").addEventListener("pointerup", () => splitDrag = false);
 
 // ---------- look from a reference ----------
-const RF = {T: null, undo: null, name: ""};
+const RF = {T: null, undo: null, name: "", big: null, kept: [], last: null};
+let refWorker = null, refSeq = 0; const refJobs = new Map();
+async function refLocal(cmd, a) {  // same work on the page thread, if a worker isn't available
+  await LOOKREF.load();
+  return cmd === "analyze" ? LOOKREF.analyze(a.px) : cmd === "scene" ? LOOKREF.sameScene(a.photo, a.ref, a.base, a.o) : cmd === "fit" ? LOOKREF.fitScenes(a.list, a.base, a.o) : LOOKREF.build(a.T, a.photo, a.base, a.o);
+}
+function refCall(cmd, args) {
+  if (refWorker === null) {
+    try {
+      refWorker = new Worker("lookref-worker.js");
+      refWorker.onmessage = e => { const j = refJobs.get(e.data.id); if (!j) return; refJobs.delete(e.data.id); e.data.err ? j.rej(new Error(e.data.err)) : j.res(e.data.out); };
+      refWorker.onerror = ev => { ev.preventDefault(); const jobs = [...refJobs.values()]; refJobs.clear(); refWorker = false; for (const j of jobs) refLocal(j.cmd, j.args).then(j.res, j.rej); };
+    } catch (e) { refWorker = false; }
+  }
+  if (!refWorker) return new Promise(r => setTimeout(r, 30)).then(() => refLocal(cmd, args));
+  return new Promise((res, rej) => { const id = ++refSeq; refJobs.set(id, {res, rej, cmd, args}); refWorker.postMessage({id, cmd, args}); });
+}
 $("refBtn").onclick = () => $("refFile").click();
 $("refFile").onchange = e => { const f = e.target.files[0]; if (f) refLoad(f); e.target.value = ""; };
 $("refSec").addEventListener("dragover", e => { e.preventDefault(); $("refSec").classList.add("drop"); });
@@ -763,6 +784,7 @@ async function refLoad(f) {
     // never a full-size canvas: iPad Safari refuses big ones (about 16 MP) without any error
     const k0 = Math.min(1, 1024 / Math.max(W, H)); let c = canvas(W * k0, H * k0);
     let x = c.getContext("2d"); x.imageSmoothingQuality = "high"; x.drawImage(im, 0, 0, c.width, c.height);
+    RF.big = {d: x.getImageData(0, 0, c.width, c.height).data, w: c.width, h: c.height, ch: 4};  // for same-scene matching
     while (Math.max(c.width, c.height) > 320) {  // halve step by step: one big jump would alias
       const d = canvas(c.width / 2, c.height / 2), y = d.getContext("2d"); y.imageSmoothingQuality = "high"; y.drawImage(c, 0, 0, d.width, d.height); c = d;
     }
@@ -770,29 +792,46 @@ async function refLoad(f) {
     x.drawImage(c, 0, 0, sm.width, sm.height);
     const px = x.getImageData(0, 0, sm.width, sm.height).data;
     $("refThumb").src = sm.toDataURL(); $("refThumb").hidden = false; info.textContent = "Reading the style…";
-    await LOOKREF.load();
-    RF.T = LOOKREF.analyze(px); RF.name = f.name || "the image"; $("refApply").disabled = false;
+    RF.T = await refCall("analyze", {px}); RF.name = f.name || "the image"; $("refApply").disabled = false;
     info.textContent = `Style read from ${RF.name}. Tap Build look to set the curve, saturation, Color Blender and Color Grading` + (neutralImg ? " for this photo's colours." : ". (Choose a photo first to fit it to your photo's colours.)");
   } catch (e) {
     info.textContent = "Couldn't use that image: " + (e && e.message || e); status(info.textContent, true);
   }
 }
-$("refApply").onclick = () => {
+$("refApply").onclick = async () => {
   if (!RF.T) return;
   if (!st) { $("refInfo").textContent = "Open an NP3 or tap New (blank Flexible Color) first, then Build look."; return status($("refInfo").textContent, true); }
   const k = +$("refStr").value / 100; $("refApply").disabled = true; $("refInfo").textContent = "Building the look… (a few seconds)";
-  setTimeout(() => {
+  {
     try {
-      const r = LOOKREF.build(RF.T, neutralImg ? neutralImg.data : null, st, {strength: k});
+      const mode = $("refMode").value; let r = null, how = "";
+      if (mode !== "style" && neutralImg && RF.big) {
+        r = await refCall("scene", {photo: {d: neutralImg.data, w: neutralImg.width, h: neutralImg.height, ch: 4}, ref: RF.big, base: clone(st), o: {strength: k, table: RF.T, matchExposure: $("refExpo").checked, force: mode === "scene"}});
+        if (r.mode === "scene") how = `Same scene (lined up at ${Math.round(r.cc * 100)}% correlation, ${Math.round(r.overlap * 100)}% overlap): matched ${r.reps} colours pixel by pixel` + (r.ev ? `, exposure difference ${r.ev > 0 ? "+" : ""}${r.ev.toFixed(1)} EV taken out` : "") + ". ";
+        else { how = mode === "auto" ? "Not the same scene, so built from its style. " : ""; r = null; }
+      } else if (mode === "scene") how = neutralImg ? "" : "Same scene needs a photo: built from its style. ";
+      RF.last = r && r.mode === "scene" ? {sp: r.pair, nef, name: RF.name} : null; $("refKeep").disabled = !RF.last;
+      const list = RF.kept.filter(p => !RF.last || p.nef !== nef || p.name !== RF.name).concat(RF.last ? [RF.last] : []), o = {strength: k};
+      if (list.length > 1 || (!r && RF.kept.length)) {
+        r = await refCall("fit", {list: list.map(p => p.sp), base: clone(st), o}); how = `Same scene, ${list.length} pair${list.length > 1 ? "s" : ""} fitted together (${r.reps} colours). `;
+      }
+      if (!r) r = await refCall("build", {T: RF.T, photo: neutralImg ? neutralImg.data : null, base: clone(st), o: {strength: k}});
       RF.undo = clone(st);
-      for (const key in r.state) if (key === "sat" || key === "curve" || key.startsWith("bl_") || key.startsWith("gr_")) st[key] = r.state[key];
+      Object.assign(st, pick(r.state));
       syncAll(); for (const key in rows) if (rows[key].lab) rows[key].lab.classList.toggle("changed", changedKey(key)); drawWheel(); refresh(true);
       $("refUndo").disabled = false;
-      $("refInfo").textContent = `Built from ${RF.name} at ${Math.round(k * 100)}% in ${(r.ms / 1000).toFixed(1)} s. The look moves this photo's colours by about ΔE ${r.move.toFixed(1)}; the NP3 sliders reproduce that to within ${r.after.toFixed(1)}. Fine-tune anything by hand.`;
+      $("refInfo").textContent = how + `Built from ${RF.name} at ${Math.round(k * 100)}% in ${((r.totalMs || r.ms) / 1000).toFixed(1)} s. The look moves this photo's colours by about ΔE ${r.move.toFixed(1)}; the NP3 sliders reproduce that to within ${r.after.toFixed(1)}. Fine-tune anything by hand.`;
     } catch (e) { $("refInfo").textContent = "Build look failed: " + e.message; status($("refInfo").textContent, true); }
     $("refApply").disabled = false;
-  }, 30);
+  }
 };
+function pick(s) { const o = {}; for (const key in s) if (key === "sat" || key === "curve" || key.startsWith("bl_") || key.startsWith("gr_")) o[key] = s[key]; return o; }
+function keptText() { $("refKept").textContent = RF.kept.length ? `${RF.kept.length} pair${RF.kept.length > 1 ? "s" : ""} kept` : ""; $("refClear").hidden = !RF.kept.length; }
+$("refKeep").onclick = () => {
+  if (!RF.last) return; RF.kept = RF.kept.filter(p => p.nef !== RF.last.nef || p.name !== RF.last.name).concat([RF.last]); keptText();
+  $("refInfo").textContent = "Pair kept. Open another NEF and its reference (same moment), then Build look to fit all the kept pairs together.";
+};
+$("refClear").onclick = () => { RF.kept = []; keptText(); };
 $("refUndo").onclick = () => {
   if (!RF.undo) return;
   st = RF.undo; RF.undo = null; $("refUndo").disabled = true; syncAll();

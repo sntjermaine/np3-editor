@@ -56,7 +56,7 @@ NEFs are decoded with [LibRaw-Wasm](https://github.com/ybouane/LibRaw-Wasm) (Lib
 | Color Blender | 8 colours, each with hue, chroma and brightness, -100..100 |
 | Color Grading | Shadows, midtones and highlights (hue wheel and brightness), Blending, Balance |
 | Tone curve | Up to 20 points. Drag a point; double-click to add or remove one |
-| Look from a reference | Drop in any image (a film still, a photo you love, a Fuji JPEG) and Build look sets the curve, saturation, Color Blender and Color Grading toward its style, with a Strength slider |
+| Look from a reference | Drop in any image (a film still, a photo you love, a Fuji JPEG) and Build look sets the curve, saturation, Color Blender and Color Grading toward its style, with a Strength slider. If the reference shows the same moment as your photo (a Fuji JPEG shot alongside, or this photo edited elsewhere) it's detected and matched pixel by pixel; Keep this pair adds more pairs to fit together |
 | Color match | Pick a colour in the photo (or type a hex) and choose what it should become; pin several colours to solve them together |
 
 Values are clamped to ±100, because the camera clamps them too (tested on a Zf).
@@ -85,6 +85,12 @@ Values are clamped to ±100, because the camera clamps them too (tested on a Zf)
   photos from held-out days rendered by NX Studio: on look families it was trained with, it gets from about 9.7 to
   4.1 ΔE2000 of the real look; on a family left out of training entirely, to about 6.5. One image can't fully separate
   the scene from the look (a bright scene vs a brightening look), so treat it as a strong starting point.
+- **Same-scene matching** (`lookref.js`): when the reference lines up with the photo (scale/shift search on edge
+  maps, then ECC affine refinement, all in JavaScript), colours are paired pixel by pixel, skipping edges and clipped
+  areas, and the sliders are fitted to those pairs; colours the photo doesn't contain fall back to the style model,
+  corrected by nearby evidence. On real Fuji chart shots (5 held-out pairs, rendered by NX Studio), one pair gets
+  about 3.8–7.4 ΔE2000 from the Fuji look (from 8–17.6 with no look); the full 3-pair chart fit gets 4.0–5.3. Several
+  kept pairs help strong looks. Runs in a Web Worker so the editor stays responsive.
 - Nothing from Nikon is copied or shipped: the models were fitted by measuring what NX Studio outputs.
 - The tone curve is written as 20 points plus the matching 257-value table, so NX Studio and the camera read the same curve.
   (NX Studio applies it mostly through luminance in linear light, not to each RGB channel separately.)
