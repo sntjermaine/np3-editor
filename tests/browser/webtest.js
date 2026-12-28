@@ -1,0 +1,37 @@
+const { chromium } = require("playwright-core");
+const fs = require("fs");
+(async () => {
+  const [url, np3, nef, outDir] = process.argv.slice(2);
+  const browser = await chromium.launch({ channel: "msedge", headless: true });
+  const page = await browser.newPage({ viewport: { width: 1280, height: 860 }, acceptDownloads: true });
+  const errors = [];
+  page.on("console", m => { if (m.type() === "error") errors.push(m.text()); });
+  page.on("pageerror", e => { errors.push("PAGEERROR " + e.message); console.log("PAGEERROR", e.message); });
+  await page.goto(url);
+  await page.waitForFunction(() => document.getElementById("ver").textContent.length > 0, null, { timeout: 20000 });
+  console.log("version label:", await page.textContent("#ver"));
+  await page.setInputFiles("#openFile", np3);
+  await page.waitForFunction(() => document.getElementById("fileLabel").textContent.length > 0, null, { timeout: 20000 });
+  console.log("opened:", await page.textContent("#fileLabel"), "| name:", await page.inputValue("#name"));
+  let t = Date.now();
+  await page.setInputFiles("#photoFile", nef);
+  await page.waitForFunction(() => { const b = document.getElementById("badge"); return b && !b.hidden && /Built-in engine/.test(b.textContent); }, null, { timeout: 60000 });
+  console.log("photo decoded + look previewed in", Date.now() - t, "ms; badge:", await page.textContent("#badge"));
+  // time a slider change (instant preview)
+  t = Date.now();
+  await page.evaluate(() => { const r = document.querySelector('#satBox input[type=range]'); r.value = 20; r.dispatchEvent(new Event("input")); });
+  await page.waitForTimeout(50); await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+  console.log("slider change re-render ~", Date.now() - t, "ms");
+  await page.evaluate(() => { const r = document.querySelector('#satBox input[type=range]'); r.value = -38.5 | 0; });
+  await page.click("#resetAll"); await page.waitForTimeout(400);
+  const basePng = await page.evaluate(() => { const c = document.createElement("canvas"); c.width = neutralImg.width; c.height = neutralImg.height; c.getContext("2d").putImageData(neutralImg, 0, 0); return c.toDataURL("image/png"); });
+  fs.writeFileSync(outDir + "\\web_base.png", Buffer.from(basePng.split(",")[1], "base64"));
+  const png = await page.evaluate(() => document.getElementById("out").toDataURL("image/png"));
+  fs.writeFileSync(outDir + "\\web_canvas.png", Buffer.from(png.split(",")[1], "base64"));
+  const [dl] = await Promise.all([page.waitForEvent("download"), page.click("#dlBtn")]);
+  await dl.saveAs(outDir + "\\web_download.NP3"); console.log("download:", dl.suggestedFilename());
+  const sw = await page.evaluate(async () => !!(await navigator.serviceWorker.getRegistration()));
+  console.log("service worker registered:", sw);
+  console.log("errors:", errors.length ? errors : "none");
+  await browser.close();
+})().catch(e => { console.error("TEST FAILED", e.message); process.exit(1); });

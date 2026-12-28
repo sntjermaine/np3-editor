@@ -12,18 +12,20 @@ import numpy as np, tifffile
 from PIL import Image
 import np3format as F
 
-VERSION = "0.4.1"
 UPDATE_REPO = "sntjermaine/np3-editor"   # "owner/repo" on GitHub once it's released; empty = update check off
 
 FROZEN = getattr(sys, "frozen", False)
 HERE = os.path.dirname(os.path.abspath(__file__))
 RES = getattr(sys, "_MEIPASS", HERE)                # bundled read-only files (page, template, calibration)
+VERSION = open(os.path.join(RES, "VERSION"), encoding="utf-8").read().strip()  # the one place the version lives
 IS_WIN = sys.platform == "win32"
 if FROZEN:  # the built app keeps your files outside the program
     DATA = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "NP3 Editor")
     SAVE_DIR = os.path.join(os.path.expanduser("~"), "Documents", "NP3 Editor")
 else:
     DATA, SAVE_DIR = HERE, os.path.join(HERE, "saved")
+if os.environ.get("NP3_DATA"):  # tests: keep settings and saves in a scratch folder
+    DATA = os.environ["NP3_DATA"]; SAVE_DIR = os.path.join(DATA, "saved")
 os.makedirs(DATA, exist_ok=True)
 PORT = 8765
 TEMPLATE = os.path.join(RES, "template.NP3")

@@ -1,6 +1,7 @@
 # Releasing a new version
 
-1. Change `VERSION` in `app.py`, for example `0.2.0`.
+1. Change the `VERSION` file, for example `0.2.0`. It's the only place the version lives: the app, the web/iPad
+   build and the release check all read it.
 2. Commit, then tag and push:
    ```
    git commit -am "v0.2.0"

@@ -1,0 +1,23 @@
+const { chromium } = require("playwright-core");
+(async () => {
+  const [url, np3, dir, nefName, wantExact] = process.argv.slice(2);
+  const browser = await chromium.launch({ channel: "msedge", headless: true });
+  const page = await browser.newPage({ viewport: { width: 1280, height: 860 } });
+  const errors = []; page.on("pageerror", e => errors.push(e.message));
+  await page.goto(url);
+  await page.waitForFunction(() => document.getElementById("ver").textContent.length > 0, null, { timeout: 20000 });
+  console.log("engine button:", await page.textContent("#engineBtn"), "| exact button hidden:", await page.isHidden("#exactBtn"));
+  await page.setInputFiles("#openFile", np3);
+  await page.waitForFunction(() => document.getElementById("fileLabel").textContent.length > 0);
+  await page.fill("#nefDir", dir); await page.press("#nefDir", "Enter");
+  await page.waitForFunction(n => [...document.getElementById("nefList").options].some(o => o.textContent === n), nefName, { timeout: 20000 });
+  const val = await page.evaluate(n => [...document.getElementById("nefList").options].find(o => o.textContent === n).value, nefName);
+  let t = Date.now(); await page.selectOption("#nefList", val);
+  const re = wantExact === "1" ? /Exact/ : /Built-in engine/;
+  await page.waitForFunction(r => { const b = document.getElementById("badge"); return b && !b.hidden && new RegExp(r).test(b.textContent); }, re.source, { timeout: 90000 });
+  console.log("badge after", Date.now() - t, "ms:", await page.textContent("#badge"));
+  await page.evaluate(() => { const r = document.querySelector('#satBox input[type=range]'); r.value = 25; r.dispatchEvent(new Event("input")); });
+  await page.waitForTimeout(300); console.log("after slider:", await page.textContent("#badge"));
+  console.log("errors:", errors.length ? errors : "none");
+  await browser.close();
+})().catch(e => { console.error("TEST FAILED", e.message); process.exit(1); });

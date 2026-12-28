@@ -15,3 +15,8 @@ calib.bin
 calib.json
 tools/calibrate.py
 tools/check_quick.py
+# tests: your own files and results
+tests/local.json
+tests/results/
+tests/baseline/
+tests/node_modules/

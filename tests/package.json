@@ -1,0 +1,7 @@
+{
+  "name": "np3-editor-tests",
+  "private": true,
+  "description": "Regression tests for NP3 Editor (not shipped with the app). npm install here, then: node run.js",
+  "scripts": {"test": "node run.js", "baseline": "node run.js --baseline"},
+  "devDependencies": {"playwright-core": "^1.66.1"}
+}

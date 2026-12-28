@@ -19,6 +19,9 @@ for d, _, fs in os.walk(OUT):
         os.remove(os.path.join(d, f))
 for f in FILES:
     shutil.copy2(os.path.join(APP, f), OUT)
+VERSION = open(os.path.join(APP, "VERSION"), encoding="utf-8").read().strip()  # the one place the version lives
+p = os.path.join(OUT, "local.js"); s = open(p, encoding="utf-8").read(); assert '"__VERSION__"' in s
+open(p, "w", encoding="utf-8").write(s.replace('"__VERSION__"', json.dumps(VERSION)))
 for f in LIBRAW:
     shutil.copy2(os.path.join(APP, "vendor", "libraw-wasm", f), os.path.join(OUT, "libraw", f))
 

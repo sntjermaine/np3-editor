@@ -1,0 +1,35 @@
+const { chromium } = require("playwright-core");
+(async () => {
+  const [url, nef, out] = process.argv.slice(2);
+  const browser = await chromium.launch({ channel: "msedge", headless: true });
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+  const errors = []; page.on("pageerror", e => errors.push(e.message)); page.on("console", m => m.type() === "error" && errors.push(m.text()));
+  await page.goto(url); await page.waitForFunction(() => typeof EMU !== "undefined" && EMU.ready(), null, { timeout: 30000 });
+  await page.click("#newBtn"); await page.waitForTimeout(300);
+  await page.evaluate(() => { st.sat = 60; st.bl_yellow_hue = 80; st.gr_shadow_hue = 200; st.gr_shadow_chroma = 60; syncAll(); });
+  await page.setInputFiles("#photoFile", nef);
+  await page.waitForFunction(() => { const b = document.getElementById("badge"); return b && !b.hidden && /Built-in/.test(b.textContent); }, null, { timeout: 90000 });
+  await page.click("#splitBtn"); await page.waitForTimeout(400);
+  const b = await page.$eval("#out", c => { const r = c.getBoundingClientRect(); return [r.left, r.top, r.width, r.height]; });
+  await page.mouse.move(b[0] + b[2] * .3, b[1] + b[3] / 2); await page.mouse.down(); await page.mouse.move(b[0] + b[2] * .4, b[1] + b[3] / 2, {steps: 4}); await page.mouse.up(); await page.waitForTimeout(200);
+  const chk = await page.evaluate(() => { const o = document.getElementById("out"), w = o.width, h = o.height, y = Math.floor(h / 2);
+    const px = (ctx, x) => Array.from(ctx.getImageData(x, y, 1, 1).data.slice(0, 3));
+    const xl = Math.floor(w * .2), xr = Math.floor(w * .7), n = neutralImg.data, pl = (y * w + xl) * 4;
+    return {splitX: splitX.toFixed(2), left: px(o.getContext("2d"), xl), neutralLeft: [n[pl], n[pl + 1], n[pl + 2]], right: px(o.getContext("2d"), xr), curRight: px(cur.getContext("2d"), xr), curLeft: px(cur.getContext("2d"), xl)}; });
+  console.log(JSON.stringify(chk));
+  await page.screenshot({ path: out + "\\split_neutral.png" });
+  await page.selectOption("#splitMode", "original"); await page.waitForTimeout(800);
+  await page.evaluate(() => { st.sat = -40; changed("sat"); }); await page.waitForTimeout(600);
+  const chk2 = await page.evaluate(() => { const o = document.getElementById("out"), w = o.width, y = Math.floor(o.height / 2), x = Math.floor(w * .2);
+    return {left: Array.from(o.getContext("2d").getImageData(x, y, 1, 1).data.slice(0, 3)), curLeft: Array.from(cur.getContext("2d").getImageData(x, y, 1, 1).data.slice(0, 3))}; });
+  console.log("as-opened mode after editing:", JSON.stringify(chk2));
+  // pick inside the left (comparison) half must still sample the current render
+  await page.click("#pickBtn"); await page.mouse.click(b[0] + b[2] * .2, b[1] + b[3] / 2); await page.waitForTimeout(200);
+  const pk = await page.evaluate(() => [hexOf(M.shown), hexOf(shownAt(M.pt))]); console.log("picked in left half: shown", pk[0], "= cur", pk[1]);
+  await page.screenshot({ path: out + "\\split_original.png" });
+  await page.click("#splitBtn"); await page.waitForTimeout(200);
+  const off = await page.evaluate(() => { const o = document.getElementById("out"), y = Math.floor(o.height / 2), x = Math.floor(o.width * .2);
+    return JSON.stringify(Array.from(o.getContext("2d").getImageData(x, y, 1, 1).data.slice(0, 3))) === JSON.stringify(Array.from(cur.getContext("2d").getImageData(x, y, 1, 1).data.slice(0, 3))); });
+  console.log("split off -> canvas equals current render:", off);
+  console.log("errors:", errors.length ? errors : "none"); await browser.close();
+})().catch(e => { console.error("TEST FAILED", e.message); process.exit(1); });

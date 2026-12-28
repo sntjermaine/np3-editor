@@ -1,0 +1,26 @@
+const { chromium } = require("playwright-core");
+(async () => {
+  const [url, nef, ref, out] = process.argv.slice(2);
+  const browser = await chromium.launch({ channel: "msedge", headless: true });
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+  const errors = []; page.on("pageerror", e => errors.push(e.message)); page.on("console", m => m.type() === "error" && errors.push(m.text()));
+  await page.goto(url); await page.waitForFunction(() => typeof EMU !== "undefined" && EMU.ready(), null, { timeout: 30000 });
+  await page.click("#newBtn"); await page.waitForTimeout(300);
+  await page.setInputFiles("#photoFile", nef);
+  await page.waitForFunction(() => { const b = document.getElementById("badge"); return b && !b.hidden && /Built-in/.test(b.textContent); }, null, { timeout: 120000 });
+  const before = await page.evaluate(() => Array.from(cur.getContext("2d").getImageData(cur.width >> 1, cur.height >> 1, 1, 1).data.slice(0, 3)));
+  await page.setInputFiles("#refFile", ref);
+  await page.waitForFunction(() => !document.getElementById("refApply").disabled, null, { timeout: 30000 });
+  console.log("read:", await page.textContent("#refInfo"));
+  const t = Date.now(); await page.click("#refApply");
+  await page.waitForTimeout(1500); const t1 = Date.now(); await page.evaluate(() => 1); console.log("page stayed responsive during the build:", Date.now() - t1 < 250);
+  await page.waitForFunction(() => /Built from|failed/.test(document.getElementById("refInfo").textContent + document.getElementById("status").textContent), null, { timeout: 60000 });
+  await page.waitForTimeout(800);
+  console.log("built in", Date.now() - t, "ms:", await page.textContent("#refInfo"));
+  const s = await page.evaluate(() => ({sat: st.sat, curve: JSON.stringify(st.curve), grade: ["shadow", "mid", "high"].map(z => `${z} ${st["gr_" + z + "_hue"]}/${st["gr_" + z + "_chroma"]}/${st["gr_" + z + "_bright"]}`).join(" "), blender: EMU.BANDS.map(b => `${b} ${st["bl_" + b + "_hue"]},${st["bl_" + b + "_chroma"]},${st["bl_" + b + "_bright"]}`).join(" | "), center: Array.from(cur.getContext("2d").getImageData(cur.width >> 1, cur.height >> 1, 1, 1).data.slice(0, 3))}));
+  console.log("state:", JSON.stringify(s, null, 0)); console.log("centre pixel before", before, "after", s.center);
+  await page.screenshot({ path: out });
+  await page.click("#refUndo"); await page.waitForTimeout(500);
+  console.log("after undo: sat", await page.evaluate(() => st.sat), "curve", await page.evaluate(() => JSON.stringify(st.curve)), "|", await page.textContent("#refInfo"));
+  console.log("errors:", errors.length ? errors : "none"); await browser.close();
+})().catch(e => { console.error("TEST FAILED", e.message); process.exit(1); });
