@@ -179,9 +179,9 @@ const EMU = (() => {
   }
   // colourOf(s, rgb): s = settings(state) (mutate s.bl / s.gr freely between calls); rgb = blank-render colour 0..1
   function colorOf(s, rgb) { return colorsOf(s, [rgb])[0]; }
-  function colorsOf(s, list) {  // several colours, one setup
+  function colorsOf(s, list, o = {}) {  // several colours, one setup; o.net === false = physics model only (faster)
     const pr = prepare(s); let x = null;
-    if (NET) { x = new Float64Array(NET.sizes[0]); const g = globalFeatures(s); for (let j = 0; j < g.length; j++) x[10 + j] = g[j]; }
+    if (NET && o.net !== false) { x = new Float64Array(NET.sizes[0]); const g = globalFeatures(s); for (let j = 0; j < g.length; j++) x[10 + j] = g[j]; }
     return list.map(rgb => evalPix(rgb[0], rgb[1], rgb[2], s, pr, x));
   }
   // How much each Color Blender band (in BANDS order) acts on this colour, and how much the low-chroma guard lets through.
@@ -325,5 +325,5 @@ const EMU = (() => {
     let nn = null; try { nn = await (await fetch("emu_nn.json")).json(); } catch { }
     init(pj, nn);
   }
-  return {load, init, lookLUT, settings, colorOf, solveBlender, solveBlenderMulti, findSource, patchReps, spotOf, gradeTintAngle, bandInfo, gradeHueFor, dE00, rgb2lab, lab2rgb, BANDS, ready: () => !!P};
+  return {load, init, lookLUT, settings, colorOf, colorsOf, solveBlender, solveBlenderMulti, findSource, patchReps, spotOf, gradeTintAngle, bandInfo, gradeHueFor, dE00, rgb2lab, lab2rgb, BANDS, ready: () => !!P};
 })();

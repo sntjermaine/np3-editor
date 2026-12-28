@@ -55,6 +55,8 @@ canvas { display:block; }
 #status button { margin-left:8px; padding:1px 8px; font-size:11px; }
 #wheel { touch-action:none; }
 .match { margin-top:10px; padding-top:9px; border-top:1px dashed #333; }
+#refSec.drop { outline:2px dashed var(--accent); outline-offset:-4px; }
+#refThumb { display:block; max-width:100%; max-height:96px; border-radius:4px; margin:6px 0; }
 .mrow { display:flex; align-items:center; gap:6px; margin:5px 0; }
 .mrow .lbl { width:34px; color:#cfcfcf; }
 .sw { width:28px; height:22px; border-radius:4px; border:1px solid #555; flex:none; background:repeating-conic-gradient(#333 0 25%,#222 0 50%) 0 0/8px 8px; }
@@ -101,6 +103,14 @@ input[type=color] { width:32px; height:24px; padding:0; border:1px solid #555; b
 </header>
 <div id="app">
   <div id="side">
+    <section id="refSec">
+      <h3>Look from a reference <span class="note">any image · drop it here</span></h3>
+      <div class="mrow"><button id="refBtn" title="a film still, a photo you love, a Fuji JPEG…">Choose reference image…</button><input type="file" id="refFile" accept="image/*" hidden></div>
+      <img id="refThumb" hidden alt="">
+      <div class="mrow"><span class="small" style="width:56px">Strength</span><input type="range" id="refStr" min="0" max="150" value="100"><span class="small" id="refStrV" style="width:36px">100%</span></div>
+      <div class="mrow"><button id="refApply" class="primary" disabled>Build look</button><button id="refUndo" disabled title="put every slider back as it was before Build look">Undo</button></div>
+      <div class="small" id="refInfo">Drop in any image and the editor reads its style (tones, colour casts, how each colour family is shifted), then sets the curve, saturation, Color Blender and Color Grading to move your photo toward it.</div>
+    </section>
     <section>
       <h3>Detail <span class="note">exact preview only</span></h3>
       <div id="detail"></div>
@@ -165,6 +175,7 @@ input[type=color] { width:32px; height:24px; padding:0; border:1px solid #555; b
   </div>
 </div>
 <script src="emu.js"></script>
+<script src="lookref.js"></script>
 <script>
 "use strict";
 const BANDS = ["red","orange","yellow","green","cyan","blue","purple","magenta"];
@@ -723,6 +734,52 @@ const splitMove = e => { const b = $("out").getBoundingClientRect(); splitX = Ma
 $("out").addEventListener("pointerdown", e => { if (!splitOn || M.picking) return; splitDrag = true; $("out").setPointerCapture(e.pointerId); splitMove(e); });
 $("out").addEventListener("pointermove", e => splitDrag && splitMove(e));
 $("out").addEventListener("pointerup", () => splitDrag = false);
+
+// ---------- look from a reference ----------
+const RF = {T: null, undo: null, name: ""};
+$("refBtn").onclick = () => $("refFile").click();
+$("refFile").onchange = e => { const f = e.target.files[0]; if (f) refLoad(f); e.target.value = ""; };
+$("refSec").addEventListener("dragover", e => { e.preventDefault(); $("refSec").classList.add("drop"); });
+$("refSec").addEventListener("dragleave", () => $("refSec").classList.remove("drop"));
+$("refSec").addEventListener("drop", e => { e.preventDefault(); $("refSec").classList.remove("drop");
+  const f = [...e.dataTransfer.files].find(x => x.type.startsWith("image/")); if (f) refLoad(f); else status("Drop an image file (JPEG, PNG…).", true); });
+$("refStr").oninput = () => $("refStrV").textContent = $("refStr").value + "%";
+async function refLoad(f) {
+  if (!EMU.ready()) return status("The preview model is still loading.", true);
+  let bmp; try { bmp = await createImageBitmap(f); } catch { return status("That image couldn't be read. Try a JPEG or PNG.", true); }
+  let c = document.createElement("canvas"); c.width = bmp.width; c.height = bmp.height; c.getContext("2d").drawImage(bmp, 0, 0);
+  while (Math.max(c.width, c.height) > 320) {  // halve step by step: one big jump would alias
+    const d = document.createElement("canvas"); d.width = Math.max(1, c.width >> 1); d.height = Math.max(1, c.height >> 1);
+    const x = d.getContext("2d"); x.imageSmoothingQuality = "high"; x.drawImage(c, 0, 0, d.width, d.height); c = d;
+  }
+  const k = 160 / Math.max(c.width, c.height), w = Math.max(8, Math.round(c.width * k)), h = Math.max(8, Math.round(c.height * k));
+  const s = document.createElement("canvas"); s.width = w; s.height = h; const x = s.getContext("2d"); x.imageSmoothingQuality = "high"; x.drawImage(c, 0, 0, w, h);
+  $("refThumb").src = s.toDataURL(); $("refThumb").hidden = false; $("refInfo").textContent = "Reading the style…";
+  try { await LOOKREF.load(); } catch (e) { $("refInfo").textContent = ""; return status("The reference model didn't load: " + e.message, true); }
+  RF.T = LOOKREF.analyze(x.getImageData(0, 0, w, h).data); RF.name = f.name; $("refApply").disabled = false;
+  $("refInfo").textContent = `Style read from ${f.name}. Build look sets the curve, saturation, Color Blender and Color Grading` + (neutralImg ? " for this photo's colours." : ". Choose a photo first to fit it to your photo's colours.");
+}
+$("refApply").onclick = () => {
+  if (!RF.T) return;
+  if (!st) return status("Open an NP3 or start blank first.", true);
+  const k = +$("refStr").value / 100; $("refApply").disabled = true; $("refInfo").textContent = "Building the look… (a few seconds)";
+  setTimeout(() => {
+    try {
+      const r = LOOKREF.build(RF.T, neutralImg ? neutralImg.data : null, st, {strength: k});
+      RF.undo = clone(st);
+      for (const key in r.state) if (key === "sat" || key === "curve" || key.startsWith("bl_") || key.startsWith("gr_")) st[key] = r.state[key];
+      syncAll(); for (const key in rows) if (rows[key].lab) rows[key].lab.classList.toggle("changed", changedKey(key)); drawWheel(); refresh(true);
+      $("refUndo").disabled = false;
+      $("refInfo").textContent = `Built from ${RF.name} at ${Math.round(k * 100)}% in ${(r.ms / 1000).toFixed(1)} s. The look moves this photo's colours by about ΔE ${r.move.toFixed(1)}; the NP3 sliders reproduce that to within ${r.after.toFixed(1)}. Fine-tune anything by hand.`;
+    } catch (e) { status("Build look failed: " + e.message, true); $("refInfo").textContent = ""; }
+    $("refApply").disabled = false;
+  }, 30);
+};
+$("refUndo").onclick = () => {
+  if (!RF.undo) return;
+  st = RF.undo; RF.undo = null; $("refUndo").disabled = true; syncAll();
+  for (const key in rows) if (rows[key].lab) rows[key].lab.classList.toggle("changed", changedKey(key)); drawWheel(); refresh(true); $("refInfo").textContent = "Undone.";
+};
 
 // ---------- preview flow ----------
 function changed(key) {

@@ -9,7 +9,7 @@ from PIL import Image
 
 APP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(APP, "web")
-FILES = ["emu.js", "emu_params.json", "emu_nn.json", "raw_lut.bin", "raw_lut.json", "template.NP3", "np3format.js", "nefmeta.js", "local.js"]
+FILES = ["emu.js", "emu_params.json", "emu_nn.json", "raw_lut.bin", "raw_lut.json", "template.NP3", "np3format.js", "nefmeta.js", "local.js", "lookref.js", "lookref_model.json"]
 LIBRAW = ["index.js", "worker.js", "libraw.wasm"]
 
 # rebuild in place (folders under this project can be locked by Windows, so files are replaced, not the folder)

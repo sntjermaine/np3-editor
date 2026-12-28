@@ -56,6 +56,8 @@ NEFs are decoded with [LibRaw-Wasm](https://github.com/ybouane/LibRaw-Wasm) (Lib
 | Color Blender | 8 colours, each with hue, chroma and brightness, -100..100 |
 | Color Grading | Shadows, midtones and highlights (hue wheel and brightness), Blending, Balance |
 | Tone curve | Up to 20 points. Drag a point; double-click to add or remove one |
+| Look from a reference | Drop in any image (a film still, a photo you love, a Fuji JPEG) and Build look sets the curve, saturation, Color Blender and Color Grading toward its style, with a Strength slider |
+| Color match | Pick a colour in the photo (or type a hex) and choose what it should become; pin several colours to solve them together |
 
 Values are clamped to ±100, because the camera clamps them too (tested on a Zf).
 
@@ -67,15 +69,22 @@ Values are clamped to ±100, because the camera clamps them too (tested on a Zf)
   On a Zf these renders matched the camera's own JPEGs to about 0.3–0.6 ΔE2000.
 - The instant preview is a model of Nikon's Flexible Color pipeline (`emu.py`, ported to `emu.js`): tone curve, then
   Color Grading (zones picked from the lightness before the curve), Saturation, then Color Blender, plus a small
-  correction network (`emu_nn.json`). It was fitted to about 1,900 NX Studio renders of a 988-patch chart, and turns the
-  whole look into a 17×17×17 colour table applied to a blank-profile render of the photo. On looks it never saw it lands
-  about 2.5 ΔE2000 from Nikon's render (median 2.2). With NX Studio, the preview shows *last exact render + predicted
+  correction network (`emu_nn.json`), fitted to about 1,900 NX Studio renders of a 988-patch chart plus about 10,000
+  renders of real photos. It turns the whole look into a 17×17×17 colour table applied to a blank-profile render of the
+  photo. On real looks it never saw, on photos from held-out shooting days, it lands about 1.9 ΔE2000 from Nikon's render. With NX Studio, the preview shows *last exact render + predicted
   change*, so small moves land very close to the real result.
-- **Built-in engine (no NX Studio):** the NEF is decoded with LibRaw (`rawpy`), then a fitted colour table (`raw_lut.bin`,
-  from 139 photos) turns it into Nikon's blank-profile look: about 1.2 ΔE2000 on held-out photos (median 0.8).
-  The look model then runs on top. On real photos the full built-in preview was about 2–3 ΔE from NX Studio's exact render
-  for typical looks (more on photos shot with a WB preset, or very high ISO under tungsten). Sharpening, mid-range
-  and clarity aren't simulated, and lens corrections aren't applied.
+- **Built-in engine (no NX Studio):** the NEF is decoded with LibRaw (`rawpy`). The photo's own vignette-control and
+  Active D-Lighting settings are read from the file (`nefmeta.py` / `nefmeta.js`) and applied the way NX Studio does
+  (brighter frame edges, lifted shadows), then a fitted colour table (`raw_lut.bin`, from about 1,700 photos) turns it
+  into Nikon's blank-profile look: about 1.1 ΔE2000 on held-out shooting days (median 1.0). The look model then runs on
+  top. Sharpening, mid-range and clarity aren't simulated, and lens corrections aren't applied.
+- **Look from a reference** (`lookref.js`, `lookref_model.json`): a small network reads the style of the image (tone
+  quantiles, colour by lightness and hue, casts in near-neutral areas) and predicts the look as a 6×6×6 colour table.
+  The NP3 sliders are then solved so this photo's colours, plus an even spread of all colours, land where that table
+  sends them. It was trained on about 390,000 engine renders of realistic looks over the training photos. Tested on
+  photos from held-out days rendered by NX Studio: on look families it was trained with, it gets from about 9.7 to
+  4.1 ΔE2000 of the real look; on a family left out of training entirely, to about 6.5. One image can't fully separate
+  the scene from the look (a bright scene vs a brightening look), so treat it as a strong starting point.
 - Nothing from Nikon is copied or shipped: the models were fitted by measuring what NX Studio outputs.
 - The tone curve is written as 20 points plus the matching 257-value table, so NX Studio and the camera read the same curve.
   (NX Studio applies it mostly through luminance in linear light, not to each RGB channel separately.)

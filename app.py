@@ -274,7 +274,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if u.path == "/":
                 return self.send(200, open(os.path.join(RES, "index.html"), "rb").read(), "text/html; charset=utf-8")
-            if u.path in ("/emu.js", "/emu_params.json", "/emu_nn.json"):
+            if u.path in ("/emu.js", "/emu_params.json", "/emu_nn.json", "/lookref.js", "/lookref_model.json"):
                 p = os.path.join(RES, u.path[1:])
                 if not os.path.exists(p):
                     return self.send(404, {"error": "missing " + u.path[1:]})
