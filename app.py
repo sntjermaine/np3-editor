@@ -12,7 +12,7 @@ import numpy as np, tifffile
 from PIL import Image
 import np3format as F
 
-VERSION = "0.2.1"
+VERSION = "0.3.0"
 UPDATE_REPO = "sntjermaine/np3-editor"   # "owner/repo" on GitHub once it's released; empty = update check off
 
 FROZEN = getattr(sys, "frozen", False)
