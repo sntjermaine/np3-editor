@@ -113,6 +113,7 @@ const EMU = (() => {
     }
     // 3. saturation
     let C = Math.hypot(A, B) * pr.satMul, h = mod(Math.atan2(B, A) * 180 / Math.PI, 360);
+    if (pr.stopBeforeBlender) return [L, C, h];
     // 4. blender
     if (pr.bands.length) {
       const prot = smooth(C, p.b_c0, p.b_c0 + Math.abs(p.b_c1)); let dh = 0, cm = 0, neg = 0, dl = 0;
@@ -158,19 +159,116 @@ const EMU = (() => {
     const x = useNet ? new Float64Array(nIn) : null;
     if (useNet) for (let j = 0; j < glob.length; j++) x[10 + j] = glob[j];
     for (let ri = 0, n = 0; ri < N; ri++) for (let gi = 0; gi < N; gi++) for (let bi = 0; bi < N; bi++, n++) {
-      const r = ri / (N - 1), g = gi / (N - 1), b = bi / (N - 1);
-      let [L, A, B] = pixel(r, g, b, s, pr);
-      if (useNet) {
-        const bl = rgb2lab(r, g, b), Y = .2126 * r + .7152 * g + .0722 * b;
-        x[0] = bl[0] / 100; x[1] = bl[1] / 100; x[2] = bl[2] / 100; x[3] = L / 100; x[4] = A / 100; x[5] = B / 100;
-        x[6] = (L - bl[0]) / 50; x[7] = (A - bl[1]) / 50; x[8] = (B - bl[2]) / 50; x[9] = curveS(s.lut, Y) - Y;
-        const c = netForward(x), gate = Math.min(1, Math.hypot(A, B) / 6);  // no added colour where the model says grey
-        L += c[0] * NET.scale; A += c[1] * NET.scale * gate; B += c[2] * NET.scale * gate;
-      }
-      const o = lab2rgb(L, A, B);
-      out[n * 3] = Math.min(1, Math.max(0, o[0])); out[n * 3 + 1] = Math.min(1, Math.max(0, o[1])); out[n * 3 + 2] = Math.min(1, Math.max(0, o[2]));
+      const o = evalPix(ri / (N - 1), gi / (N - 1), bi / (N - 1), s, pr, useNet ? x : null);
+      out[n * 3] = o[0]; out[n * 3 + 1] = o[1]; out[n * 3 + 2] = o[2];
     }
     return out;
+  }
+  // one blank-render colour (sRGB 0..1) through the look; x = net input buffer with the global features filled in, or null
+  function evalPix(r, g, b, s, pr, x) {
+    let [L, A, B] = pixel(r, g, b, s, pr);
+    if (x) {
+      const bl = rgb2lab(r, g, b), Y = .2126 * r + .7152 * g + .0722 * b;
+      x[0] = bl[0] / 100; x[1] = bl[1] / 100; x[2] = bl[2] / 100; x[3] = L / 100; x[4] = A / 100; x[5] = B / 100;
+      x[6] = (L - bl[0]) / 50; x[7] = (A - bl[1]) / 50; x[8] = (B - bl[2]) / 50; x[9] = curveS(s.lut, Y) - Y;
+      const c = netForward(x), gate = Math.min(1, Math.hypot(A, B) / 6);  // no added colour where the model says grey
+      L += c[0] * NET.scale; A += c[1] * NET.scale * gate; B += c[2] * NET.scale * gate;
+    }
+    const o = lab2rgb(L, A, B);
+    return [Math.min(1, Math.max(0, o[0])), Math.min(1, Math.max(0, o[1])), Math.min(1, Math.max(0, o[2]))];
+  }
+  // colourOf(s, rgb): s = settings(state) (mutate s.bl / s.gr freely between calls); rgb = blank-render colour 0..1
+  function colorOf(s, rgb) {
+    const pr = prepare(s); let x = null;
+    if (NET) { x = new Float64Array(NET.sizes[0]); const g = globalFeatures(s); for (let j = 0; j < g.length; j++) x[10 + j] = g[j]; }
+    return evalPix(rgb[0], rgb[1], rgb[2], s, pr, x);
+  }
+  // How much each Color Blender band (in BANDS order) acts on this colour, and how much the low-chroma guard lets through.
+  function bandInfo(s, rgb) {
+    const pr = prepare(s); pr.stopBeforeBlender = true;
+    const [, C, h] = pixel(rgb[0], rgb[1], rgb[2], s, pr), p = P, w = new Array(8).fill(0);
+    const order = [...Array(8).keys()].sort((a, b) => mod(p.b_ctr[a], 360) - mod(p.b_ctr[b], 360)), ctr = order.map(i => mod(p.b_ctr[i], 360));
+    order.forEach((oi, i) => {
+      const lo = ctr[(i + 7) % 8], mid = ctr[i], hi = ctr[(i + 1) % 8];
+      const up = mod(h - lo, 360), su = mod(mid - lo, 360), dn = mod(hi - h, 360), sd = mod(hi - mid, 360);
+      w[oi] = up <= su ? up / Math.max(su, 1e-6) : dn <= sd ? dn / Math.max(sd, 1e-6) : 0;
+    });
+    return {w, guard: smooth(C, p.b_c0, p.b_c0 + Math.abs(p.b_c1)), chroma: C, hue: h};
+  }
+  // Grading wheel hue (0..359) whose tint points along this Lab hue angle (degrees)
+  // Lab hue angle (degrees) that the tint of grading wheel hue h points along
+  function gradeTintAngle(h) {
+    const ang = (h + four(P.g_ang, h)) * Math.PI / 180, m = four(P.g_mag, h);
+    return mod(Math.atan2(m * Math.sin(ang), m * Math.cos(ang)) * 180 / Math.PI, 360);
+  }
+  function gradeHueFor(labHue) {
+    let best = 0, bd = 1e9;
+    for (let h = 0; h < 360; h += .25) {
+      const eff = gradeTintAngle(h);
+      const d = Math.abs(mod(eff - labHue + 180, 360) - 180); if (d < bd) { bd = d; best = h; }
+    }
+    return Math.round(best) % 360;
+  }
+  function dE00(l1, l2) {
+    const [L1, a1, b1] = l1, [L2, a2, b2] = l2, rad = Math.PI / 180;
+    const C1 = Math.hypot(a1, b1), C2 = Math.hypot(a2, b2), Cm = (C1 + C2) / 2, G = .5 * (1 - Math.sqrt(Cm ** 7 / (Cm ** 7 + 25 ** 7)));
+    const A1 = a1 * (1 + G), A2 = a2 * (1 + G), c1 = Math.hypot(A1, b1), c2 = Math.hypot(A2, b2);
+    const h1 = c1 ? mod(Math.atan2(b1, A1) / rad, 360) : 0, h2 = c2 ? mod(Math.atan2(b2, A2) / rad, 360) : 0;
+    const dL = L2 - L1, dC = c2 - c1; let dh = 0;
+    if (c1 * c2) { dh = h2 - h1; if (dh > 180) dh -= 360; else if (dh < -180) dh += 360; }
+    const dH = 2 * Math.sqrt(c1 * c2) * Math.sin(dh * rad / 2), Lm = (L1 + L2) / 2, cm = (c1 + c2) / 2;
+    let hm = h1 + h2; if (c1 * c2) { if (Math.abs(h1 - h2) > 180) hm += h1 + h2 < 360 ? 360 : -360; hm /= 2; }
+    const T = 1 - .17 * Math.cos((hm - 30) * rad) + .24 * Math.cos(2 * hm * rad) + .32 * Math.cos((3 * hm + 6) * rad) - .2 * Math.cos((4 * hm - 63) * rad);
+    const dT = 30 * Math.exp(-(((hm - 275) / 25) ** 2)), Rc = 2 * Math.sqrt(cm ** 7 / (cm ** 7 + 25 ** 7));
+    const SL = 1 + .015 * (Lm - 50) ** 2 / Math.sqrt(20 + (Lm - 50) ** 2), SC = 1 + .045 * cm, SH = 1 + .015 * cm * T, RT = -Math.sin(2 * dT * rad) * Rc;
+    return Math.sqrt((dL / SL) ** 2 + (dC / SC) ** 2 + (dH / SH) ** 2 + RT * (dC / SC) * (dH / SH));
+  }
+
+  // ---- colour match: set the Color Blender so one colour of the photo becomes another ----
+  // src = that colour in the blank render; target = sRGB wanted; offset = what the screen shows minus the model there
+  // (the exact render's correction). Pattern search on whole slider steps: the band that owns the colour first, its
+  // neighbour too only if that gets clearly closer. A small cost per slider unit keeps moves no bigger than they need be.
+  function solveBlender(st, src, target, offset = [0, 0, 0]) {
+    const tLab = rgb2lab(target[0], target[1], target[2]), cl = v => Math.min(1, Math.max(0, v));
+    const dE = s => { const o = colorOf(s, src); return dE00(rgb2lab(cl(o[0] + offset[0]), cl(o[1] + offset[1]), cl(o[2] + offset[2])), tLab); };
+    const s0 = settings(st), info = bandInfo(s0, src), before = dE(s0);
+    const ranked = [...Array(8).keys()].sort((a, b) => info.w[b] - info.w[a]);
+    function search(bands) {
+      const s = settings(st), vars = bands.flatMap(b => [0, 1, 2].map(k => [b, k])), base = vars.map(([b, k]) => s.bl[b][k]);
+      const f = v => { vars.forEach(([b, k], i) => s.bl[b][k] = v[i]); let pen = 0; v.forEach((x, i) => pen += Math.abs(x - base[i])); return [dE(s) + .003 * pen, dE(s)]; };
+      let best = null;
+      const starts = [base, base.map(() => 0)];
+      for (const hs of [-50, 50]) { const v = base.slice(); v[0] = hs; starts.push(v); }
+      for (const st0 of starts) {
+        let cur = st0.slice(), [fc, dc] = f(cur);
+        for (const step of [40, 20, 10, 5, 2, 1]) for (let it = 0, moved = true; moved && it < 40; it++) {
+          moved = false;
+          for (let i = 0; i < cur.length; i++) for (const d of [step, -step]) {
+            const v = cur.slice(); v[i] = Math.max(-100, Math.min(100, v[i] + d)); if (v[i] === cur[i]) continue;
+            const [fv, dv] = f(v); if (fv < fc - 1e-9) { cur = v; fc = fv; dc = dv; moved = true; }
+          }
+        }
+        if (!best || fc < best.f) best = {f: fc, dE: dc, vals: cur};
+      }
+      const changes = {}; vars.forEach(([b, k], i) => { if (best.vals[i] !== base[i]) changes[`bl_${BANDS[b]}_${["hue", "chroma", "bright"][k]}`] = best.vals[i]; });
+      return {changes, dE: best.dE, bands: bands.map(b => BANDS[b])};
+    }
+    let r = search([ranked[0]]);
+    if (r.dE > 1.5 && info.w[ranked[1]] > .15) { const r2 = search([ranked[0], ranked[1]]); if (r2.dE < r.dE - .75) r = r2; }
+    return {...r, before, guard: info.guard, weights: info.w};
+  }
+  // the blank-render colour that this look turns into `look` (for a typed "from" colour)
+  function findSource(st, look) {
+    const s = settings(st), tLab = rgb2lab(look[0], look[1], look[2]);
+    const f = v => { const o = colorOf(s, v); return dE00(rgb2lab(o[0], o[1], o[2]), tLab); };
+    let cur = look.slice(), fc = f(cur);
+    for (const step of [.2, .1, .05, .02, .01, .004, .002]) for (let it = 0, moved = true; moved && it < 60; it++) {
+      moved = false;
+      for (let i = 0; i < 3; i++) for (const d of [step, -step]) {
+        const v = cur.slice(); v[i] = Math.min(1, Math.max(0, v[i] + d)); const fv = f(v); if (fv < fc - 1e-9) { cur = v; fc = fv; moved = true; }
+      }
+    }
+    return {src: cur, dE: fc};
   }
 
   function init(pj, nn) {
@@ -183,5 +281,5 @@ const EMU = (() => {
     let nn = null; try { nn = await (await fetch("emu_nn.json")).json(); } catch { }
     init(pj, nn);
   }
-  return {load, init, lookLUT, settings, ready: () => !!P};
+  return {load, init, lookLUT, settings, colorOf, solveBlender, findSource, gradeTintAngle, bandInfo, gradeHueFor, dE00, rgb2lab, lab2rgb, BANDS, ready: () => !!P};
 })();
