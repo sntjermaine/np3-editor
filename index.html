@@ -744,24 +744,42 @@ $("refSec").addEventListener("dragleave", () => $("refSec").classList.remove("dr
 $("refSec").addEventListener("drop", e => { e.preventDefault(); $("refSec").classList.remove("drop");
   const f = [...e.dataTransfer.files].find(x => x.type.startsWith("image/")); if (f) refLoad(f); else status("Drop an image file (JPEG, PNG…).", true); });
 $("refStr").oninput = () => $("refStrV").textContent = $("refStr").value + "%";
+function refImage(f) {  // <img> decodes what Safari can show (JPEG, PNG, HEIC...) and applies the photo's rotation
+  return new Promise((res, rej) => {
+    const u = URL.createObjectURL(f), im = new Image();
+    im.onload = () => { URL.revokeObjectURL(u); res(im); };
+    im.onerror = () => { URL.revokeObjectURL(u); rej(new Error("this browser can't open that file type. Try a JPEG or PNG")); };
+    im.src = u;
+  });
+}
 async function refLoad(f) {
-  if (!EMU.ready()) return status("The preview model is still loading.", true);
-  let bmp; try { bmp = await createImageBitmap(f); } catch { return status("That image couldn't be read. Try a JPEG or PNG.", true); }
-  let c = document.createElement("canvas"); c.width = bmp.width; c.height = bmp.height; c.getContext("2d").drawImage(bmp, 0, 0);
-  while (Math.max(c.width, c.height) > 320) {  // halve step by step: one big jump would alias
-    const d = document.createElement("canvas"); d.width = Math.max(1, c.width >> 1); d.height = Math.max(1, c.height >> 1);
-    const x = d.getContext("2d"); x.imageSmoothingQuality = "high"; x.drawImage(c, 0, 0, d.width, d.height); c = d;
+  const info = $("refInfo");
+  try {
+    if (!EMU.ready()) throw new Error("the preview model is still loading, try again in a moment");
+    info.textContent = "Reading the image…";
+    const im = await refImage(f), W = im.naturalWidth, H = im.naturalHeight;
+    if (!W || !H) throw new Error("the image has no size");
+    const canvas = (w, h) => { const c = document.createElement("canvas"); c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h)); return c; };
+    // never a full-size canvas: iPad Safari refuses big ones (about 16 MP) without any error
+    const k0 = Math.min(1, 1024 / Math.max(W, H)); let c = canvas(W * k0, H * k0);
+    let x = c.getContext("2d"); x.imageSmoothingQuality = "high"; x.drawImage(im, 0, 0, c.width, c.height);
+    while (Math.max(c.width, c.height) > 320) {  // halve step by step: one big jump would alias
+      const d = canvas(c.width / 2, c.height / 2), y = d.getContext("2d"); y.imageSmoothingQuality = "high"; y.drawImage(c, 0, 0, d.width, d.height); c = d;
+    }
+    const k = 160 / Math.max(c.width, c.height), sm = canvas(c.width * k, c.height * k); x = sm.getContext("2d"); x.imageSmoothingQuality = "high";
+    x.drawImage(c, 0, 0, sm.width, sm.height);
+    const px = x.getImageData(0, 0, sm.width, sm.height).data;
+    $("refThumb").src = sm.toDataURL(); $("refThumb").hidden = false; info.textContent = "Reading the style…";
+    await LOOKREF.load();
+    RF.T = LOOKREF.analyze(px); RF.name = f.name || "the image"; $("refApply").disabled = false;
+    info.textContent = `Style read from ${RF.name}. Tap Build look to set the curve, saturation, Color Blender and Color Grading` + (neutralImg ? " for this photo's colours." : ". (Choose a photo first to fit it to your photo's colours.)");
+  } catch (e) {
+    info.textContent = "Couldn't use that image: " + (e && e.message || e); status(info.textContent, true);
   }
-  const k = 160 / Math.max(c.width, c.height), w = Math.max(8, Math.round(c.width * k)), h = Math.max(8, Math.round(c.height * k));
-  const s = document.createElement("canvas"); s.width = w; s.height = h; const x = s.getContext("2d"); x.imageSmoothingQuality = "high"; x.drawImage(c, 0, 0, w, h);
-  $("refThumb").src = s.toDataURL(); $("refThumb").hidden = false; $("refInfo").textContent = "Reading the style…";
-  try { await LOOKREF.load(); } catch (e) { $("refInfo").textContent = ""; return status("The reference model didn't load: " + e.message, true); }
-  RF.T = LOOKREF.analyze(x.getImageData(0, 0, w, h).data); RF.name = f.name; $("refApply").disabled = false;
-  $("refInfo").textContent = `Style read from ${f.name}. Build look sets the curve, saturation, Color Blender and Color Grading` + (neutralImg ? " for this photo's colours." : ". Choose a photo first to fit it to your photo's colours.");
 }
 $("refApply").onclick = () => {
   if (!RF.T) return;
-  if (!st) return status("Open an NP3 or start blank first.", true);
+  if (!st) { $("refInfo").textContent = "Open an NP3 or tap New (blank Flexible Color) first, then Build look."; return status($("refInfo").textContent, true); }
   const k = +$("refStr").value / 100; $("refApply").disabled = true; $("refInfo").textContent = "Building the look… (a few seconds)";
   setTimeout(() => {
     try {
@@ -771,7 +789,7 @@ $("refApply").onclick = () => {
       syncAll(); for (const key in rows) if (rows[key].lab) rows[key].lab.classList.toggle("changed", changedKey(key)); drawWheel(); refresh(true);
       $("refUndo").disabled = false;
       $("refInfo").textContent = `Built from ${RF.name} at ${Math.round(k * 100)}% in ${(r.ms / 1000).toFixed(1)} s. The look moves this photo's colours by about ΔE ${r.move.toFixed(1)}; the NP3 sliders reproduce that to within ${r.after.toFixed(1)}. Fine-tune anything by hand.`;
-    } catch (e) { status("Build look failed: " + e.message, true); $("refInfo").textContent = ""; }
+    } catch (e) { $("refInfo").textContent = "Build look failed: " + e.message; status($("refInfo").textContent, true); }
     $("refApply").disabled = false;
   }, 30);
 };
