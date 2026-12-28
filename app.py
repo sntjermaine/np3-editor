@@ -138,6 +138,31 @@ def raw_lut():
     return RAW_LUT["lut"]
 
 
+def raw_gains():
+    if "gains" not in RAW_LUT:
+        RAW_LUT["gains"] = json.load(open(os.path.join(RES, "raw_lut.json"))).get("gains")
+    return RAW_LUT["gains"]
+
+
+def apply_gains(lin, meta):
+    """NX brightens the frame edges when vignette control is on and lifts shadows with Active D-Lighting: gains fitted
+    from photo pairs, applied in linear light before the colour table (same maths as local.js)."""
+    G = raw_gains()
+    if not G:
+        return lin
+    v, a = G["vig"].get(meta.get("vignette")), G["adl"].get(meta.get("adl"))
+    k = np.ones(lin.shape[:2], np.float32)
+    if v:
+        c = G["vig_lens"].get(meta.get("lens"), G["vig_generic"]); h, w = k.shape
+        ys, xs = np.mgrid[0:h, 0:w].astype(np.float32)
+        r2 = (((xs - (w - 1) / 2) / ((w - 1) / 2)) ** 2 + ((ys - (h - 1) / 2) / ((h - 1) / 2)) ** 2) / 2
+        k = np.exp(v["strength"] * (c[0] * r2 + c[1] * r2 ** 2)).astype(np.float32)
+    if a:
+        ly = np.log2(np.maximum(k * (lin @ np.array([.2126, .7152, .0722], np.float32)), 2 ** -12))
+        k = k * np.exp(np.interp(ly, G["knots_log2Y"], a)).astype(np.float32)
+    return lin * k[..., None]
+
+
 def _trilinear(lut, u):
     n = lut.shape[0]; shp = u.shape; u = np.clip(u, 0, 1).reshape(-1, 3) * (n - 1)
     i = np.minimum(u.astype(np.int32), n - 2); t = (u - i).astype(np.float32); out = np.zeros_like(t)
@@ -150,7 +175,7 @@ def _trilinear(lut, u):
 
 
 def builtin_base_jpeg(nef, width):
-    """Blank Flexible Color look without NX Studio: approximate (about 1-2 dE from Nikon's render on most photos)."""
+    """Blank Flexible Color look without NX Studio: approximate (about 1 dE from Nikon's render on most photos)."""
     key = ("builtin", nef, os.path.getmtime(nef), width)
     if key in CACHE:
         return CACHE[key]
@@ -163,6 +188,8 @@ def builtin_base_jpeg(nef, width):
     if f > 1:  # box-average in linear light before the table
         h, w = lin.shape[0] // f * f, lin.shape[1] // f * f
         lin = lin[:h, :w].reshape(h // f, f, w // f, f, 3).mean((1, 3))
+    import nefmeta
+    lin = apply_gains(lin, nefmeta.read(nef))
     enc = np.where(lin <= .0031308, lin * 12.92, 1.055 * np.power(np.maximum(lin, 0), 1 / 2.4) - .055)
     out = (_trilinear(raw_lut(), enc) * 255).round().clip(0, 255).astype(np.uint8)
     im = Image.fromarray(out)

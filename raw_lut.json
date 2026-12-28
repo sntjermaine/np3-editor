@@ -1,7 +1,95 @@
 {
  "n": 33,
- "camera": "Nikon Zf",
- "input": "sRGB-encoded LibRaw decode (camera WB, linear sRGB primaries, no auto bright)",
+ "camera": "Nikon Zf (also fitted on Z7II and D5 photos)",
+ "input": "sRGB-encoded LibRaw decode (camera WB, linear sRGB primaries, no auto bright), after the gains below",
  "output": "NX Studio blank Flexible Color, straight curve",
- "order": "[r][g][b]"
+ "order": "[r][g][b]",
+ "gains": {
+  "model": "lin * exp(s*(c0 r^2 + c1 r^4)) [vignette on] * exp(interp(log2 Y, knots, adl[level])) -> LUT(enc(.))",
+  "radius": "distance from centre / half-diagonal",
+  "knots_log2Y": [
+   -9.0,
+   -7.5,
+   -6.0,
+   -4.5,
+   -3.0,
+   -1.5,
+   0.0
+  ],
+  "vig": {
+   "Low": {
+    "strength": 1.0
+   },
+   "Normal": {
+    "strength": 1.7705339192194258
+   },
+   "High": {
+    "strength": 7.2243656205901905
+   }
+  },
+  "vig_generic": [
+   0.10706011630313432,
+   -0.010891393763096833
+  ],
+  "vig_lens": {
+   "24-70mm f/2.8G": [
+    -0.09742880381814778,
+    0.08254346615795216
+   ],
+   "NIKKOR Z 14-24mm f/2.8 S": [
+    0.03729250653657732,
+    0.30832351620672815
+   ],
+   "NIKKOR Z 24-70mm f/2.8 S": [
+    -0.006623141858441618,
+    0.18662992666315537
+   ],
+   "NIKKOR Z 50mm f/1.8 S": [
+    0.061452913736074345,
+    0.008264078345048699
+   ],
+   "TAMRON 28-75mm F/2.8 Di III VXD G2 A063Z": [
+    -0.022697129806286215,
+    0.21445593506967806
+   ],
+   "VR 70-300mm f/4.5-5.6G": [
+    -0.07581429813042231,
+    0.065037222865405
+   ],
+   "Viltrox AF 28/4.5 Z": [
+    0.20877980851166258,
+    0.013658260507607722
+   ]
+  },
+  "adl": {
+   "Low": [
+    0.09046255251584044,
+    0.10756728418627713,
+    0.12307024996329852,
+    0.09211550959211026,
+    0.03510759605930432,
+    0.07272350408351239,
+    0.166160886040505
+   ],
+   "Normal": [
+    0.31703995446702504,
+    0.38752322169194586,
+    0.4367094395149797,
+    0.3372075467424569,
+    0.14369384472516786,
+    0.001273671297331925,
+    0.06623715123686895
+   ],
+   "High": [
+    0.9802521577335889,
+    0.8505858066797553,
+    0.7868777366651432,
+    0.5560104571007219,
+    0.18992551133913235,
+    0.061200834160913535,
+    -0.18713144262574047
+   ]
+  },
+  "fitted": "NP3 research/training/decode_fit2.py + fit_vn.py on 1,696 photo pairs (NX Studio blank renders)"
+ }
 }

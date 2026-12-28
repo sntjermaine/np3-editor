@@ -9,7 +9,7 @@ from PIL import Image
 
 APP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(APP, "web")
-FILES = ["emu.js", "emu_params.json", "emu_nn.json", "raw_lut.bin", "raw_lut.json", "template.NP3", "np3format.js", "local.js"]
+FILES = ["emu.js", "emu_params.json", "emu_nn.json", "raw_lut.bin", "raw_lut.json", "template.NP3", "np3format.js", "nefmeta.js", "local.js"]
 LIBRAW = ["index.js", "worker.js", "libraw.wasm"]
 
 # rebuild in place (folders under this project can be locked by Windows, so files are replaced, not the folder)
@@ -29,7 +29,7 @@ head = ('<link rel="manifest" href="manifest.webmanifest">\n<link rel="icon" hre
         '<meta name="apple-mobile-web-app-status-bar-style" content="black">\n<meta name="theme-color" content="#141414">\n')
 assert "<title>NP3 Editor</title>" in html and '<script src="emu.js"></script>' in html
 html = html.replace("<title>NP3 Editor</title>", "<title>NP3 Editor</title>\n" + head, 1)
-html = html.replace('<script src="emu.js"></script>', '<script src="np3format.js"></script>\n<script src="local.js"></script>\n<script src="emu.js"></script>', 1)
+html = html.replace('<script src="emu.js"></script>', '<script src="np3format.js"></script>\n<script src="nefmeta.js"></script>\n<script src="local.js"></script>\n<script src="emu.js"></script>', 1)
 open(os.path.join(OUT, "index.html"), "w", encoding="utf-8").write(html)
 
 # icons from the desktop icon
