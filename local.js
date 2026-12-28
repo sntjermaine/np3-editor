@@ -2,7 +2,7 @@
 // NX Studio. Photos are decoded on the device (LibRaw compiled to WebAssembly) and never leave it.
 "use strict";
 const NP3_LOCAL = (() => {
-  const VERSION = "0.4.0";
+  const VERSION = "0.4.1";
   const photos = new Map();          // name -> File chosen with the photo picker
   let template = null, rawLut = null, rawN = 0, rawGains = null;
 
