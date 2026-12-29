@@ -96,6 +96,7 @@ function compare(a, b) {  // same text, numbers within tolerance
     ["web-collection", "collecttest.js", [url, cfg.nef, cfg.nef2, cfg.notNef, "Built-in", shot("collection.png")]],
     ["web-full-resolution", "fulltest.js", [url, cfg.np3, cfg.nef, "Built-in"]],
     ["web-zoom", "zoomtest.js", [url, cfg.np3, cfg.nef, "Built-in", shot("zoom.png")]],
+    ["web-export", "exporttest.js", [url, cfg.np3, cfg.nef, "Built-in", path.join(OUT, "shots")]],
     ["web-decode", "decodetest.js", [url, path.join(OUT, "shots"), ...(cfg.decode || [cfg.nef])]],
   ];
   for (const [name, s, a] of W) if (want(name)) {
@@ -121,6 +122,7 @@ function compare(a, b) {  // same text, numbers within tolerance
       record(name, await run("desktest.js", [d.url, cfg.np3, cfg.nefDir, cfg.nefName, exact]));
       record(name + "-full-resolution", await run("fulltest.js", [d.url, cfg.np3, cfg.nef, exact === "1" ? "Exact" : "Built-in"]));
       record(name + "-zoom", await run("zoomtest.js", [d.url, cfg.np3, cfg.nef, exact === "1" ? "Exact" : "Built-in", shot(name + "_zoom.png")]));
+      record(name + "-export", await run("exporttest.js", [d.url, cfg.np3, cfg.nef, exact === "1" ? "Exact" : "Built-in", path.join(OUT, "shots")]));
       if (cfg.nef2 && cfg.notNef) record(name + "-collection", await run("collecttest.js", [d.url, cfg.nef, cfg.nef2, cfg.notNef, exact === "1" ? "Exact" : "Built-in", shot(name + "_collection.png")]));
     } finally { d.p.kill(); }
     fs.rmSync(d.data, {recursive: true, force: true});

@@ -61,6 +61,7 @@ NEFs are decoded with [LibRaw-Wasm](https://github.com/ybouane/LibRaw-Wasm) (Lib
 | Tone curve | Up to 20 points. Drag a point; double-click to add or remove one |
 | Zoom | **Fit / 100% / 150% / 200%** above the photo, or double-click, Ctrl + mouse wheel, or pinch on iPad; drag (or scroll) to move around. Zoomed in, the photo is full resolution; with NX Studio the exact full-size render arrives when you stop |
 | Before | Click to switch between the profile as you opened it and your edits; hold to peek. The split view still wipes between them |
+| Export JPEG | Saves the photo with your look as a full-resolution JPEG (quality 92, sRGB profile, upright). Named like `DSC_1234_EMBER R02.jpg`; on Windows it goes to `Documents\NP3 Editor\JPEG` and never overwrites (adds `_2`, `_3`…), on iPad it downloads. Camera, lens, exposure and date are kept; GPS, serial numbers and the camera's own Picture Control are left out, and the applied look is recorded instead. With NX Studio it's NX's own render; with the built-in engine it's NP3 Editor's rendering (no sharpening/clarity) and may differ slightly from the camera's |
 | Look from a reference | Drop in any image (a film still, a photo you love, a Fuji JPEG) and Build look sets the curve, saturation, Color Blender and Color Grading toward its style, with a Strength slider. If the reference shows the same moment as your photo (a Fuji JPEG shot alongside, or this photo edited elsewhere) it's detected and matched pixel by pixel; Keep this pair adds more pairs to fit together |
 | Color match | Pick a colour in the photo (or type a hex) and choose what it should become; pin several colours to solve them together |
 
@@ -102,6 +103,10 @@ Values are clamped to ±100, because the camera clamps them too (tested on a Zf)
   to just the part on screen (about 0.1 s for a 1600×1000 region), or to everything for export; with NX Studio the
   exported image is NX's own full-size render. Shrunk back down, its colour matches the fit-to-window preview to
   within about 1/255 on average: full resolution adds detail, not a different look.
+- **JPEG export** (`jpegenc.js`, `export-worker.js`): a small baseline JPEG encoder (4:4:4, standard tables; same
+  quality and size as Pillow's at the same setting) in JavaScript, so the PC and iPad write the same file and a 24 MP
+  photo doesn't need a canvas (iPad Safari can't hold one that big). About 1.6 s for 24 MP, in a background worker.
+  Metadata is copied from the NEF by allow-list; `srgb.icc` is a generated sRGB profile (no copyright).
 - Nothing from Nikon is copied or shipped: the models were fitted by measuring what NX Studio outputs.
 - The tone curve is written as 20 points plus the matching 257-value table, so NX Studio and the camera read the same curve.
   (NX Studio applies it mostly through luminance in linear light, not to each RGB channel separately.)

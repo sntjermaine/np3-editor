@@ -117,6 +117,7 @@ input[type=color] { width:32px; height:24px; padding:0; border:1px solid #555; b
   <label class="small">Name</label><input type="text" id="name" maxlength="19" style="width:170px">
   <label class="small">Slot</label><select id="slot"></select>
   <button id="resetAll" title="Undo every change since the file was opened">Revert</button>
+  <button id="jpgBtn" disabled title="Save the photo with this look as a full-resolution JPEG. It's NP3 Editor's rendering of the look and may differ slightly from the camera's">Export JPEG</button>
   <button id="dlBtn">Download</button>
   <button id="saveBtn" class="primary">Save as new</button>
 </header>
@@ -205,6 +206,7 @@ input[type=color] { width:32px; height:24px; padding:0; border:1px solid #555; b
   </div>
 </div>
 <script src="nefmeta.js"></script>
+<script src="jpegenc.js"></script>
 <script src="emu.js"></script>
 <script src="lookref.js"></script>
 <script>
@@ -783,18 +785,21 @@ function viewBox() {  // the visible area in full-resolution pixels (centre clam
   Z.cy = rh >= fh ? .5 : Math.min(1 - rh / 2 / fh, Math.max(rh / 2 / fh, Z.cy));
   return {x0: Z.cx * fw - rw / 2, y0: Z.cy * fh - rh / 2, rw, rh, fw, fh};
 }
+function zoomOrigin() {  // where full-resolution pixel (0,0) sits on the canvas: whole pixels, so 100% shows true pixels
+  const v = viewBox(); return [Math.round(-v.x0 * Z.z), Math.round(-v.y0 * Z.z), v];
+}
 function fitZ() { const v = $("view").getBoundingClientRect(), [fw, fh] = fullSize(); return Math.min(v.width * dpr() / fw, v.height * dpr() / fh); }
 // screen position <-> preview pixel (the fit-size image the rest of the editor works in)
 function eventPt(e) {
   const c = $("out"), b = c.getBoundingClientRect();
   if (!Z.on) return [Math.floor((e.clientX - b.left) * c.width / b.width), Math.floor((e.clientY - b.top) * c.height / b.height)];
-  const v = viewBox(), fx = v.x0 + (e.clientX - b.left) * dpr() / Z.z, fy = v.y0 + (e.clientY - b.top) * dpr() / Z.z;
+  const [ox, oy, v] = zoomOrigin(), fx = ((e.clientX - b.left) * dpr() - ox) / Z.z, fy = ((e.clientY - b.top) * dpr() - oy) / Z.z;
   return [Math.floor(fx * cur.width / v.fw), Math.floor(fy * cur.height / v.fh)];
 }
 function ptClient(pt) {  // preview pixel -> position inside #view (CSS px)
   const c = $("out"), cb = c.getBoundingClientRect(), vb = $("view").getBoundingClientRect();
   if (!Z.on) return [cb.left - vb.left + (pt[0] + .5) * cb.width / c.width, cb.top - vb.top + (pt[1] + .5) * cb.height / c.height];
-  const v = viewBox(); return [cb.left - vb.left + ((pt[0] + .5) * v.fw / cur.width - v.x0) * Z.z / dpr(), cb.top - vb.top + ((pt[1] + .5) * v.fh / cur.height - v.y0) * Z.z / dpr()];
+  const [ox, oy, v] = zoomOrigin(); return [cb.left - vb.left + (ox + (pt[0] + .5) * v.fw / cur.width * Z.z) / dpr(), cb.top - vb.top + (oy + (pt[1] + .5) * v.fh / cur.height * Z.z) / dpr()];
 }
 function setZoom(z, at) {  // z: "fit" or screen px per full px (in CSS terms: 1 = 100%); at: [clientX, clientY] to zoom around
   if (!nef || !cur.width) return;
@@ -853,16 +858,16 @@ function zoomRender() {  // render what's on screen from the full-resolution ima
   });
 }
 function presentZoom(fromRender) {
-  const o = $("out"), x = o.getContext("2d"), v = viewBox(), k = Z.z;
-  x.fillStyle = "#0e0e0e"; x.fillRect(0, 0, o.width, o.height); x.imageSmoothingEnabled = k < 2.5; x.imageSmoothingQuality = "high";
-  const at = (fx, fy) => [(fx - v.x0) * k, (fy - v.y0) * k];
+  const o = $("out"), x = o.getContext("2d"), [ox, oy, v] = zoomOrigin(), k = Z.z;
+  x.fillStyle = "#0e0e0e"; x.fillRect(0, 0, o.width, o.height); x.imageSmoothingQuality = "high";
+  const at = (fx, fy) => [ox + fx * k, oy + fy * k];
   const key = lutKey(st) + "|" + lutKey(orig) + "|" + nef + "|" + (Z.exact ? Z.exact.key : "") + "|" + (Z.orig ? Z.orig.key : "");
   const ok = Z.img && Z.img.key === key && Z.img.kind === zoomKind();
   if (Z.img && Z.img.key !== key) Z.live = Date.now();
   const paintLayer = (img, sx) => {  // sx: draw only left of this screen x (split view)
     if (sx !== undefined) { x.save(); x.beginPath(); x.rect(0, 0, sx, o.height); x.clip(); }
-    if (img) { const [dx, dy] = at(Z.img.x0, Z.img.y0); x.drawImage(img, dx, dy, Z.img.w * k, Z.img.h * k); }
-    else { const [dx, dy] = at(0, 0); x.drawImage(sx !== undefined && splitImg ? splitImg : cur, dx, dy, v.fw * k, v.fh * k); }  // stretched preview until the render lands
+    if (img) { const [dx, dy] = at(Z.img.x0, Z.img.y0), st2 = img.width / Z.img.w; x.imageSmoothingEnabled = k * st2 < .999; x.drawImage(img, dx, dy, Z.img.w * k, Z.img.h * k); }  // 100%+: true pixels
+    else { const [dx, dy] = at(0, 0); x.imageSmoothingEnabled = true; x.drawImage(sx !== undefined && splitImg ? splitImg : cur, dx, dy, v.fw * k, v.fh * k); }  // stretched preview until the render lands
     if (sx !== undefined) x.restore();
   };
   paintLayer(ok ? Z.img.cv : null);
@@ -905,7 +910,7 @@ function wantZoomExact() {  // NX Studio: fetch the exact full-size render for t
   }, 700);
 }
 function present() {
-  const o = $("out"), x = o.getContext("2d");
+  const o = $("out"), x = o.getContext("2d"); if (!window.exporting) $("jpgBtn").disabled = !(nef && st);
   if (Z.on) return presentZoom();
   if (o.width !== cur.width || o.height !== cur.height) { o.width = cur.width; o.height = cur.height; }
   x.drawImage(cur, 0, 0);
@@ -1253,7 +1258,7 @@ function clearAll() {
   const n = COL.items.length; COL.items.forEach(it => { if (it.thumb) URL.revokeObjectURL(it.thumb); if (it.nef && typeof NP3_LOCAL !== "undefined") NP3_LOCAL.dropPhoto(it.nef); }); COL.items = []; COL.thumbQ = []; COL.decoded.clear(); COL.cur = null;
   closePhoto(); renderStrip(); status(`Cleared ${plural(n, "photo")} from the list. Your original files weren't touched.`);
 }
-function closePhoto() { if (Z.on) setZoom("fit"); nef = ""; neutralImg = null; FULL.key = null; FULL.img = null; FULL.busy = null; exact = null; matchClear(); splitCache.clear(); $("out").hidden = true; $("badge").hidden = true; $("hint").hidden = false; }
+function closePhoto() { $("jpgBtn").disabled = true; if (Z.on) setZoom("fit"); nef = ""; neutralImg = null; FULL.key = null; FULL.img = null; FULL.busy = null; exact = null; matchClear(); splitCache.clear(); $("out").hidden = true; $("badge").hidden = true; $("hint").hidden = false; }
 $("addBtn").onclick = async () => {
   if (window.pywebview && pywebview.api && pywebview.api.pick_photos) { const ps = await pywebview.api.pick_photos(); if (ps && ps.length) addPaths(ps); return; }
   $("photoFile").click();
@@ -1282,6 +1287,57 @@ $("clearAll").onclick = clearAll;
     const fs = [...e.dataTransfer.files]; if (fs.length) addFiles(fs);
   });
 }
+
+// ---------- export JPEG ----------
+// Full resolution from the shared path (NX Studio's own render when it's the engine), encoded in a worker, with the
+// photo's camera/lens/exposure metadata (no GPS, serials or the camera's Picture Control) and an sRGB profile.
+const NOTE = "This is NP3 Editor's rendering of the look and may differ slightly from the camera's JPEG.";
+let jpgWorker = null, jpgSeq = 0; const jpgJobs = new Map();
+function encodeJpeg(img, o) {
+  if (jpgWorker === null) {
+    try {
+      jpgWorker = new Worker("export-worker.js");
+      jpgWorker.onmessage = e => { const j = jpgJobs.get(e.data.id); jpgJobs.delete(e.data.id); e.data.err ? j.rej(new Error(e.data.err)) : j.res(e.data.jpeg); };
+      jpgWorker.onerror = ev => { ev.preventDefault(); jpgWorker = false; const js = [...jpgJobs.values()]; jpgJobs.clear(); js.forEach(j => j.rej(new Error("the export worker stopped"))); };
+    } catch (e) { jpgWorker = false; }
+  }
+  if (!jpgWorker) return new Promise(r => setTimeout(r, 20)).then(() => JPEGENC.encode(img.data, img.w, img.h, o));
+  return new Promise((res, rej) => { const id = ++jpgSeq; jpgJobs.set(id, {res, rej}); const buf = img.data.buffer; jpgWorker.postMessage({id, rgba: buf, w: img.w, h: img.h, o}, [buf]); });
+}
+async function nefHead() {  // the start of the open photo's NEF (its EXIF)
+  const it = COL.cur;
+  if (it && it.file) return new Uint8Array(await it.file.slice(0, 1 << 20).arrayBuffer());
+  if (typeof NP3_LOCAL !== "undefined") return null;
+  const r = await fetch("/api/nefhead?path=" + encodeURIComponent(nef)); return r.ok ? new Uint8Array(await r.arrayBuffer()) : null;
+}
+$("jpgBtn").onclick = async () => {
+  if (!nef || !st) return status("Open a profile and a photo first, then Export JPEG.", true);
+  const btn = $("jpgBtn"), look = (st.name || "").trim() || "NP3 look", s = clone(st), photo = (COL.cur && COL.cur.name) || nef.split(/[\\/]/).pop();
+  btn.disabled = true; window.exporting = true; const t0 = Date.now();
+  try {
+    status(builtin() ? "Exporting: preparing the full-resolution photo…" : "Exporting: NX Studio is rendering the full-resolution photo…");
+    const img = await renderFull(s);
+    status(`Exporting: writing the JPEG (${img.w} × ${img.h})…`);
+    const [head, icc] = await Promise.all([nefHead().catch(() => null), fetch("srgb.icc").then(r => r.arrayBuffer()).then(b => new Uint8Array(b)).catch(() => null)]);
+    const exif = JPEGENC.exifFor(head, {look, software: "NP3 Editor " + cfg.version, w: img.w, h: img.h, note: NOTE});
+    const jpeg = await encodeJpeg(img, {quality: 92, exif, icc});
+    if (window.__keepExport) window.lastJpeg = jpeg;  // tests only
+    const name = JPEGENC.fileName(photo, look), secs = ((Date.now() - t0) / 1000).toFixed(1);
+    const detail = builtin() && detailOnly() ? " Sharpening, mid-range and clarity aren't applied by the built-in engine." : "";
+    if (typeof NP3_LOCAL !== "undefined" || cfg.web) {  // iPad / browser: download it
+      const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([jpeg], {type: "image/jpeg"})); a.download = name;
+      document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+      status(`Exported ${name} (${img.w} × ${img.h}, ${(jpeg.length / 2 ** 20).toFixed(1)} MB) in ${secs} s. ${NOTE}${detail}`);
+    } else {
+      const r = await fetch("/api/savejpeg?name=" + encodeURIComponent(name), {method: "POST", body: jpeg}), j = await r.json();
+      if (!r.ok) throw new Error(j.error);
+      const st2 = $("status"); st2.className = ""; st2.textContent = `Saved ${j.name} (${img.w} × ${img.h}, ${(jpeg.length / 2 ** 20).toFixed(1)} MB) in ${secs} s to ${j.dir}. ${NOTE}${detail} `;
+      const a = document.createElement("a"); a.href = "#"; a.textContent = "Show in folder"; a.onclick = e => { e.preventDefault(); api("/api/reveal?path=" + encodeURIComponent(j.path)); }; st2.append(a);
+      window.lastExport = j;
+    }
+  } catch (e) { status("Export JPEG didn't finish: " + e.message + ". Try again; if it keeps failing, try a smaller photo or restart the app.", true); }
+  window.exporting = false; btn.disabled = !nef || !st;
+};
 
 // ---------- start ----------
 let cfg = {}, tplB64 = null;

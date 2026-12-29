@@ -382,11 +382,11 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if u.path == "/":
                 return self.send(200, open(os.path.join(RES, "index.html"), "rb").read(), "text/html; charset=utf-8")
-            if u.path in ("/emu.js", "/emu_params.json", "/emu_nn.json", "/lookref.js", "/lookref-worker.js", "/lookref_model.json", "/nefmeta.js"):
+            if u.path in ("/emu.js", "/emu_params.json", "/emu_nn.json", "/lookref.js", "/lookref-worker.js", "/lookref_model.json", "/nefmeta.js", "/jpegenc.js", "/export-worker.js", "/srgb.icc"):
                 p = os.path.join(RES, u.path[1:])
                 if not os.path.exists(p):
                     return self.send(404, {"error": "missing " + u.path[1:]})
-                return self.send(200, open(p, "rb").read(), "text/javascript" if p.endswith(".js") else "application/json")
+                return self.send(200, open(p, "rb").read(), "text/javascript" if p.endswith(".js") else "application/vnd.iccprofile" if p.endswith(".icc") else "application/json")
             if u.path == "/api/config":
                 s = load_settings()
                 return self.send(200, {"saveprocess": bool(SAVEPROCESS), "engine": engine(), "nef_dir": s["nef_dir"],
@@ -417,6 +417,12 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send(200, nef_thumb(p, int(q.get("size", ["240"])[0])), "image/jpeg")
                 except ValueError as e:
                     return self.send(415, {"error": str(e)})
+            if u.path == "/api/nefhead":  # the start of a NEF (its EXIF), for the exported JPEG's metadata
+                p = q.get("path", [""])[0]
+                if not (p.lower().endswith(".nef") and os.path.isfile(p)):
+                    return self.send(404, {"error": "That photo isn't there any more (moved or renamed?)."})
+                with open(p, "rb") as f:
+                    return self.send(200, f.read(1 << 20), "application/octet-stream")
             if u.path == "/api/imported":
                 return self.send(200, {"path": imported(q.get("key", [""])[0])})
             if u.path == "/api/nefs":
@@ -433,6 +439,23 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         u = urlparse(self.path)
         try:
+            if u.path == "/api/savejpeg":  # body is the finished JPEG; never overwrites: adds _2, _3, ...
+                q = parse_qs(u.query); n = int(self.headers.get("Content-Length") or 0); data = self.rfile.read(n)
+                if data[:2] != b"\xff\xd8":
+                    return self.send(400, {"error": "The exported image didn't come through. Try Export JPEG again."})
+                name = "".join("-" if c in '<>:"/\\|?*' or ord(c) < 32 else c for c in q.get("name", ["photo.jpg"])[0]).strip() or "photo.jpg"
+                if not name.lower().endswith(".jpg"):
+                    name += ".jpg"
+                d = os.path.join(load_settings()["save_dir"], "JPEG"); os.makedirs(d, exist_ok=True)
+                stem, path, i = name[:-4], os.path.join(d, name), 2
+                while True:
+                    try:
+                        with open(path, "xb") as f:  # "x": fails if the file exists, so nothing is ever overwritten
+                            f.write(data)
+                        break
+                    except FileExistsError:
+                        path = os.path.join(d, f"{stem}_{i}.jpg"); i += 1
+                return self.send(200, {"path": path, "name": os.path.basename(path), "dir": d})
             if u.path == "/api/import":  # body is the photo's bytes
                 q = parse_qs(u.query); n = int(self.headers.get("Content-Length") or 0)
                 try:
