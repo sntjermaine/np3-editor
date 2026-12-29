@@ -45,7 +45,7 @@ function run(script, args, timeout = 600000) {  // async: the test server runs i
   });
 }
 // timings vary from run to run: blank them before comparing
-const norm = s => s.split(/\r?\n/).filter(l => l.trim()).map(l => l.replace(/\b\d+(\.\d+)? ?(ms|s)\b/g, "<time>").replace(/~ ?<time>/g, "<time>")
+const norm = s => s.split(/\r?\n/).filter(l => l.trim() && !/\(not compared\)/.test(l)).map(l => l.replace(/\b\d+(\.\d+)? ?(ms|s)\b/g, "<time>").replace(/~ ?<time>/g, "<time>")
   .replace(/[A-Z]:[\\/][^\s"',)]*/g, "<path>")).join("\n");
 function compare(a, b) {  // same text, numbers within tolerance
   const la = a.split("\n"), lb = b.split("\n"), diffs = [];
@@ -94,6 +94,7 @@ function compare(a, b) {  // same text, numbers within tolerance
     ["web-reference-scene", "reftest.js", [url, cfg.sceneNef, cfg.sceneRef, shot("ref_scene.png")]],
     ["web-reference-pairs", "pairtest.js", [url, cfg.sceneNef, cfg.sceneRef, cfg.sceneNef2, cfg.sceneRef2, shot("pairs.png")]],
     ["web-collection", "collecttest.js", [url, cfg.nef, cfg.nef2, cfg.notNef, "Built-in", shot("collection.png")]],
+    ["web-full-resolution", "fulltest.js", [url, cfg.np3, cfg.nef, "Built-in"]],
     ["web-decode", "decodetest.js", [url, path.join(OUT, "shots"), ...(cfg.decode || [cfg.nef])]],
   ];
   for (const [name, s, a] of W) if (want(name)) {
@@ -117,6 +118,7 @@ function compare(a, b) {  // same text, numbers within tolerance
     const d = await desktop(engine);
     try {
       record(name, await run("desktest.js", [d.url, cfg.np3, cfg.nefDir, cfg.nefName, exact]));
+      record(name + "-full-resolution", await run("fulltest.js", [d.url, cfg.np3, cfg.nef, exact === "1" ? "Exact" : "Built-in"]));
       if (cfg.nef2 && cfg.notNef) record(name + "-collection", await run("collecttest.js", [d.url, cfg.nef, cfg.nef2, cfg.notNef, exact === "1" ? "Exact" : "Built-in", shot(name + "_collection.png")]));
     } finally { d.p.kill(); }
     fs.rmSync(d.data, {recursive: true, force: true});

@@ -50,16 +50,19 @@ const NP3_LOCAL = (() => {
     };
   }
 
-  async function decode(file, width) {
+  // full = true: the photo's full resolution (no half-size decode, no shrink), returned as raw RGB bytes for the
+  // zoomed-in view and export. Otherwise a PNG at about `width` (the fit-to-window preview).
+  async function decode(file, width, full) {
     await loadRawLut();
     const {default: LibRaw} = await import("./libraw/index.js");
     const raw = new LibRaw();
     try {
-      await raw.open(new Uint8Array(await file.arrayBuffer()), {halfSize: true, useCameraWb: true, noAutoBright: true, outputBps: 16, outputColor: 1});
+      await raw.open(new Uint8Array(await file.arrayBuffer()), {halfSize: !full, useCameraWb: true, noAutoBright: true, outputBps: 16, outputColor: 1});
       const im = await raw.imageData();
-      const W = im.width, H = im.height, src = im.data, f = Math.max(1, Math.floor(Math.max(W, H) / width));
+      const W = im.width, H = im.height, src = im.data, f = full ? 1 : Math.max(1, Math.floor(Math.max(W, H) / width));
       const gain = gainsFor(rawGains, NEFMETA.parse(await file.slice(0, 1 << 20).arrayBuffer()), W, H);
-      const w = Math.floor(W / f), h = Math.floor(H / f), out = new Uint8ClampedArray(w * h * 4), N = rawN, S = N - 1, L = rawLut;
+      const CH = full ? 3 : 4;  // full: RGB only (a 24 MP photo is 70 MB instead of 97)
+      const w = Math.floor(W / f), h = Math.floor(H / f), out = new Uint8ClampedArray(w * h * CH), N = rawN, S = N - 1, L = rawLut;
       const sR = N * N * 3, sG = N * 3, inv = 1 / (f * f);
       for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
         let r = 0, g = 0, b = 0;  // box-average in linear light, like the desktop build
@@ -67,14 +70,15 @@ const NP3_LOCAL = (() => {
         if (gain) { const k = gain(x * f + (f - 1) / 2, y * f + (f - 1) / 2, r * inv, g * inv, b * inv); r *= k; g *= k; b *= k; }
         const e = v => ENC[Math.min(65536, Math.round(v * inv * 65536))];
         const fr = Math.min(S - 1e-6, e(r) * S), fg = Math.min(S - 1e-6, e(g) * S), fb = Math.min(S - 1e-6, e(b) * S);
-        const r0 = fr | 0, g0 = fg | 0, b0 = fb | 0, dr = fr - r0, dg = fg - g0, db = fb - b0, o = ((r0 * N + g0) * N + b0) * 3, q = (y * w + x) * 4;
+        const r0 = fr | 0, g0 = fg | 0, b0 = fb | 0, dr = fr - r0, dg = fg - g0, db = fb - b0, o = ((r0 * N + g0) * N + b0) * 3, q = (y * w + x) * CH;
         for (let c = 0; c < 3; c++) {
           const c00 = L[o + c] * (1 - db) + L[o + 3 + c] * db, c01 = L[o + sG + c] * (1 - db) + L[o + sG + 3 + c] * db;
           const c10 = L[o + sR + c] * (1 - db) + L[o + sR + 3 + c] * db, c11 = L[o + sR + sG + c] * (1 - db) + L[o + sR + sG + 3 + c] * db;
           out[q + c] = ((c00 * (1 - dg) + c01 * dg) * (1 - dr) + (c10 * (1 - dg) + c11 * dg) * dr) * 255;  // Uint8ClampedArray rounds on store
         }
-        out[q + 3] = 255;
+        if (CH === 4) out[q + 3] = 255;
       }
+      if (full) return new Response(out, {headers: {"X-Width": String(w), "X-Height": String(h)}});
       const cv = typeof OffscreenCanvas !== "undefined" ? new OffscreenCanvas(w, h) : Object.assign(document.createElement("canvas"), {width: w, height: h});
       cv.getContext("2d").putImageData(new ImageData(out, w, h), 0, 0);
       return cv.convertToBlob ? await cv.convertToBlob({type: "image/png"}) : await new Promise(res => cv.toBlob(res, "image/png"));
@@ -107,6 +111,7 @@ const NP3_LOCAL = (() => {
     if (p === "/api/render") {
       if (body.mode !== "base") fail("Exact renders need NX Studio on a computer.");
       const f = photos.get(body.nef); if (!f) fail("Pick a photo first.");
+      if (body.full) return await decode(f, 0, true);
       return new Response(await decode(f, body.width || 1400));
     }
     fail("not available in the web version");

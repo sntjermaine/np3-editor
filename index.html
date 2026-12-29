@@ -487,6 +487,56 @@ function estimate(s) {  // instant estimate of the whole look, from the blank ba
   return out;
 }
 const builtin = () => cfg.engine === "builtin";
+
+// ---------- full resolution (zoomed-in view and export share this path) ----------
+// The blank "no look" render at the photo's full size is fetched once per photo (only the open photo's is kept), then
+// the look table is applied to just the part on screen, or to everything for export. With NX Studio, the exact
+// full-size render of the profile comes from NX itself.
+const FULL = {key: null, img: null, busy: null};
+async function fetchFull(body) {
+  const r = await api("/api/render", Object.assign({b64: baseB64 || tplB64, nef, full: true}, body), true);
+  const w = +r.headers.get("X-Width"), h = +r.headers.get("X-Height"), rgb = new Uint8Array(await r.arrayBuffer());
+  if (!w || !h || rgb.length !== w * h * 3) throw new Error("the full-size image didn't come through");
+  return {w, h, rgb};
+}
+function fullBlank() {  // promise of {w, h, rgb} for the open photo
+  const key = (builtin() ? "b|" : "n|") + nef;
+  if (FULL.key === key && FULL.img) return Promise.resolve(FULL.img);
+  if (FULL.key === key && FULL.busy) return FULL.busy;
+  FULL.key = key; FULL.img = null;
+  return FULL.busy = fetchFull({state: {}, mode: "base"}).then(img => { if (FULL.key === key) { FULL.img = img; FULL.busy = null; } return img; },
+    e => { if (FULL.key === key) { FULL.key = null; FULL.busy = null; } throw e; });
+}
+// look table applied to a region of a full-size RGB image: x0,y0,w,h in full-size pixels; step > 1 skips pixels
+// (zoomed out); same trilinear lookup as estimate()
+function lookRegion(src, lut, x0, y0, w, h, step = 1) {
+  const N = 17, S = N - 1, sR = N * N * 3, sG = N * 3, ow = Math.max(1, Math.floor(w / step)), oh = Math.max(1, Math.floor(h / step));
+  const out = new ImageData(ow, oh), d = out.data, rgb = src.rgb, W = src.w;
+  for (let y = 0; y < oh; y++) {
+    const sy = Math.min(src.h - 1, y0 + Math.floor(y * step));
+    for (let x = 0; x < ow; x++) {
+      const p = (sy * W + Math.min(W - 1, x0 + Math.floor(x * step))) * 3, q = (y * ow + x) * 4;
+      const fr = Math.min(S - 1e-6, rgb[p] / 255 * S), fg = Math.min(S - 1e-6, rgb[p + 1] / 255 * S), fb = Math.min(S - 1e-6, rgb[p + 2] / 255 * S);
+      const r0 = fr | 0, g0 = fg | 0, b0 = fb | 0, dr = fr - r0, dg = fg - g0, db = fb - b0, o = ((r0 * N + g0) * N + b0) * 3;
+      for (let c = 0; c < 3; c++) {
+        const c00 = lut[o + c] * (1 - db) + lut[o + 3 + c] * db, c01 = lut[o + sG + c] * (1 - db) + lut[o + sG + 3 + c] * db;
+        const c10 = lut[o + sR + c] * (1 - db) + lut[o + sR + 3 + c] * db, c11 = lut[o + sR + sG + c] * (1 - db) + lut[o + sR + sG + 3 + c] * db;
+        d[q + c] = ((c00 * (1 - dg) + c01 * dg) * (1 - dr) + (c10 * (1 - dg) + c11 * dg) * dr) * 255;
+      }
+      d[q + 3] = 255;
+    }
+  }
+  return out;
+}
+async function renderFull(s) {  // the finished photo at full resolution with look s: {w, h, data: RGBA}
+  if (!builtin()) {  // NX Studio renders it exactly
+    const img = await fetchFull({state: s, mode: "export"}), data = new Uint8ClampedArray(img.w * img.h * 4);
+    for (let i = 0, p = 0; i < img.w * img.h; i++, p += 3) { data[i * 4] = img.rgb[p]; data[i * 4 + 1] = img.rgb[p + 1]; data[i * 4 + 2] = img.rgb[p + 2]; data[i * 4 + 3] = 255; }
+    return {w: img.w, h: img.h, data, exact: true};
+  }
+  const src = await fullBlank(), im = lookRegion(src, lookTable(s), 0, 0, src.w, src.h);
+  return {w: src.w, h: src.h, data: im.data, exact: false};
+}
 function paint(est, useExact, cls, text) {
   const w = neutralImg.width, h = neutralImg.height;
   const ctx = cur.getContext("2d"), img = ctx.createImageData(w, h), d = img.data;
@@ -907,7 +957,7 @@ for (const [id, mode] of [["cmpBtn", "original"], ["neutralBtn", "neutral"]]) {
 $("exactBtn").onclick = () => { $("exactBtn").classList.toggle("on"); if ($("exactBtn").classList.contains("on")) refresh(true); };
 
 async function pickNef(path, it) {
-  nef = path; exact = null; matchClear(); splitCache.clear(); if (!path) return;
+  nef = path; exact = null; matchClear(); splitCache.clear(); FULL.key = null; FULL.img = null; FULL.busy = null; if (!path) return;
   const dk = (builtin() ? "b|" : "n|") + path + "|" + (it ? it.id : ""), hit = COL.decoded.get(dk);
   if (hit) {  // decoded a moment ago: show it straight away
     COL.decoded.delete(dk); COL.decoded.set(dk, hit); neutralImg = hit; $("hint").hidden = true; $("out").hidden = false;
@@ -1011,7 +1061,7 @@ function clearAll() {
   const n = COL.items.length; COL.items.forEach(it => { if (it.thumb) URL.revokeObjectURL(it.thumb); if (it.nef && typeof NP3_LOCAL !== "undefined") NP3_LOCAL.dropPhoto(it.nef); }); COL.items = []; COL.thumbQ = []; COL.decoded.clear(); COL.cur = null;
   closePhoto(); renderStrip(); status(`Cleared ${plural(n, "photo")} from the list. Your original files weren't touched.`);
 }
-function closePhoto() { nef = ""; neutralImg = null; exact = null; matchClear(); splitCache.clear(); $("out").hidden = true; $("badge").hidden = true; $("hint").hidden = false; }
+function closePhoto() { nef = ""; neutralImg = null; FULL.key = null; FULL.img = null; FULL.busy = null; exact = null; matchClear(); splitCache.clear(); $("out").hidden = true; $("badge").hidden = true; $("hint").hidden = false; }
 $("addBtn").onclick = async () => {
   if (window.pywebview && pywebview.api && pywebview.api.pick_photos) { const ps = await pywebview.api.pick_photos(); if (ps && ps.length) addPaths(ps); return; }
   $("photoFile").click();

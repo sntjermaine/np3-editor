@@ -102,6 +102,17 @@ def render_jpeg(nef, np3, width):
     key = (nef, os.path.getmtime(nef), hashlib.sha1(np3).hexdigest(), width)
     if key in CACHE:
         return CACHE[key]
+    img = render_rgb(nef, np3, width)
+    buf = io.BytesIO(); Image.fromarray(img[..., :3]).save(buf, "JPEG", quality=90)
+    data = buf.getvalue()
+    if len(CACHE) > 60:
+        CACHE.pop(next(iter(CACHE)))
+    CACHE[key] = data
+    return data
+
+
+def render_rgb(nef, np3, width):
+    """NX Studio (SaveProcess) renders the NEF with this profile: 8-bit RGB array, long side `width`."""
     if not SAVEPROCESS:
         raise RuntimeError("NX Studio's SaveProcess wasn't found. Install NX Studio (free from Nikon) to get previews.")
     with tempfile.TemporaryDirectory(dir=WORK, ignore_cleanup_errors=True) as d:
@@ -120,13 +131,7 @@ def render_jpeg(nef, np3, width):
         else:
             raise RuntimeError("NX Studio didn't produce an image for this file.")
         img = tifffile.imread(out)
-    img = (img.astype(np.float32) / 257).round().clip(0, 255).astype(np.uint8)
-    buf = io.BytesIO(); Image.fromarray(img[..., :3]).save(buf, "JPEG", quality=90)
-    data = buf.getvalue()
-    if len(CACHE) > 60:
-        CACHE.pop(next(iter(CACHE)))
-    CACHE[key] = data
-    return data
+    return (img.astype(np.float32) / 257).round().clip(0, 255).astype(np.uint8)
 
 
 # ---------- built-in engine (no NX Studio): LibRaw decode + a fitted table to NX's blank Flexible Color render ----------
@@ -146,17 +151,19 @@ def raw_gains():
     return RAW_LUT["gains"]
 
 
-def apply_gains(lin, meta):
+def apply_gains(lin, meta, frame=None):
     """NX brightens the frame edges when vignette control is on and lifts shadows with Active D-Lighting: gains fitted
-    from photo pairs, applied in linear light before the colour table (same maths as local.js)."""
+    from photo pairs, applied in linear light before the colour table (same maths as local.js).
+    frame = (y0, full_h, full_w) when lin is a strip of a bigger image."""
     G = raw_gains()
     if not G:
         return lin
     v, a = G["vig"].get(meta.get("vignette")), G["adl"].get(meta.get("adl"))
     k = np.ones(lin.shape[:2], np.float32)
     if v:
-        c = G["vig_lens"].get(meta.get("lens"), G["vig_generic"]); h, w = k.shape
-        ys, xs = np.mgrid[0:h, 0:w].astype(np.float32)
+        c = G["vig_lens"].get(meta.get("lens"), G["vig_generic"]); sh, sw = k.shape
+        y0, h, w = frame or (0, sh, sw)
+        ys, xs = np.mgrid[y0:y0 + sh, 0:sw].astype(np.float32)
         r2 = (((xs - (w - 1) / 2) / ((w - 1) / 2)) ** 2 + ((ys - (h - 1) / 2) / ((h - 1) / 2)) ** 2) / 2
         k = np.exp(v["strength"] * (c[0] * r2 + c[1] * r2 ** 2)).astype(np.float32)
     if a:
@@ -203,6 +210,48 @@ def builtin_base_jpeg(nef, width):
         CACHE.pop(next(iter(CACHE)))
     CACHE[key] = data
     return data
+
+
+def builtin_base_full(nef):
+    """Blank Flexible Color look at the photo's full resolution (same steps as builtin_base_jpeg, without the half-size
+    decode and shrink), as raw RGB bytes. Processed in strips so memory stays bounded."""
+    key = ("builtin-full", nef, os.path.getmtime(nef))
+    if key in FULL:
+        return FULL[key]
+    import rawpy, nefmeta
+    with rawpy.imread(nef) as r:
+        img = r.postprocess(use_camera_wb=True, no_auto_bright=True, gamma=(1, 1), output_bps=16, output_color=rawpy.ColorSpace.sRGB)
+    h, w = img.shape[:2]; out = np.empty((h, w, 3), np.uint8); meta = nefmeta.read(nef); lut = raw_lut()
+    def strip(y0):
+        lin = img[y0:y0 + 128].astype(np.float32) / 65535
+        lin = apply_gains(lin, meta, (y0, h, w))
+        enc = np.where(lin <= .0031308, lin * 12.92, 1.055 * np.power(np.maximum(lin, 0), 1 / 2.4) - .055)
+        out[y0:y0 + 128] = (_trilinear(lut, enc) * 255).round().clip(0, 255).astype(np.uint8)
+    from concurrent.futures import ThreadPoolExecutor  # numpy works outside the GIL: strips run on all cores
+    with ThreadPoolExecutor(max(1, min(8, (os.cpu_count() or 2) - 1))) as ex:
+        list(ex.map(strip, range(0, h, 128)))
+    del img
+    FULL.clear(); FULL[key] = (w, h, out.tobytes())  # only the open photo's full image is kept
+    return FULL[key]
+
+
+def nx_full(nef, np3):
+    """NX Studio's render at the photo's full resolution, as raw RGB bytes."""
+    key = ("nx-full", nef, os.path.getmtime(nef), hashlib.sha1(np3).hexdigest())
+    if key in FULL:
+        return FULL[key]
+    import rawpy
+    with rawpy.imread(nef) as r:
+        long_side = max(r.sizes.width, r.sizes.height)
+    img = render_rgb(nef, np3, long_side)
+    h, w = img.shape[:2]
+    if len(FULL) >= 3:
+        FULL.pop(next(iter(FULL)))
+    FULL[key] = (w, h, np.ascontiguousarray(img[..., :3]).tobytes())
+    return FULL[key]
+
+
+FULL = {}  # full-resolution images: a few, they're big
 
 
 def engine():
@@ -414,6 +463,16 @@ class Handler(BaseHTTPRequestHandler):
                 if not os.path.isfile(nef):
                     return self.send(400, {"error": "Pick a NEF to preview."})
                 mode = j.get("mode")
+                if j.get("full"):  # full resolution, raw RGB (width/height in headers): zoomed-in view and export
+                    if engine() == "builtin":
+                        if mode != "base":
+                            return self.send(409, {"error": "The built-in engine applies the look in the page."})
+                        w, h, data = builtin_base_full(nef)
+                    else:
+                        np3 = F.build(open(TEMPLATE, "rb").read(), F.BLANK) if mode in ("neutral", "base") else F.build(base, j["state"])
+                        with RENDER_LOCK:
+                            w, h, data = nx_full(nef, np3)
+                    return self.send(200, data, "application/octet-stream", {"X-Width": str(w), "X-Height": str(h)})
                 if engine() == "builtin":
                     if mode != "base":
                         return self.send(409, {"error": "Exact renders need NX Studio; the built-in engine previews in the page."})

@@ -94,6 +94,12 @@ Values are clamped to ±100, because the camera clamps them too (tested on a Zf)
   corrected by nearby evidence. On real Fuji chart shots (5 held-out pairs, rendered by NX Studio), one pair gets
   about 3.8–7.4 ΔE2000 from the Fuji look (from 8–17.6 with no look); the full 3-pair chart fit gets 4.0–5.3. Several
   kept pairs help strong looks. Runs in a Web Worker so the editor stays responsive.
+- **Full resolution** (zoomed-in view and JPEG export share one path): the blank "no look" render is made at the
+  photo's full size, once per photo, only when needed (NX Studio's own render, or LibRaw's full demosaic + the fitted
+  table, processed in parallel strips; about 4–7 s on a PC, about 9 s in the browser). The look table is then applied
+  to just the part on screen (about 0.1 s for a 1600×1000 region), or to everything for export; with NX Studio the
+  exported image is NX's own full-size render. Shrunk back down, its colour matches the fit-to-window preview to
+  within about 1/255 on average: full resolution adds detail, not a different look.
 - Nothing from Nikon is copied or shipped: the models were fitted by measuring what NX Studio outputs.
 - The tone curve is written as 20 points plus the matching 257-value table, so NX Studio and the camera read the same curve.
   (NX Studio applies it mostly through luminance in linear light, not to each RGB channel separately.)
