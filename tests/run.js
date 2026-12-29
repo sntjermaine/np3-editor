@@ -96,6 +96,8 @@ function compare(a, b) {  // same text, numbers within tolerance
     ["web-collection", "collecttest.js", [url, cfg.nef, cfg.nef2, cfg.notNef, "Built-in", shot("collection.png")]],
     ["web-full-resolution", "fulltest.js", [url, cfg.np3, cfg.nef, "Built-in"]],
     ["web-zoom", "zoomtest.js", [url, cfg.np3, cfg.nef, "Built-in", shot("zoom.png")]],
+    ["web-reset", "resettest.js", [url, cfg.np3, cfg.nef]],
+    ["web-errors", "errortest.js", [url]],
     ["web-export", "exporttest.js", [url, cfg.np3, cfg.nef, "Built-in", path.join(OUT, "shots")]],
     ["web-decode", "decodetest.js", [url, path.join(OUT, "shots"), ...(cfg.decode || [cfg.nef])]],
   ];

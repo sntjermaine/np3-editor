@@ -22,9 +22,11 @@ header .grow { flex:1; }
 section { border-bottom:1px solid var(--line); padding:10px 14px 12px; }
 section h3 { margin:0 0 8px; font-size:12px; text-transform:uppercase; letter-spacing:1px; color:var(--dim); display:flex; justify-content:space-between; align-items:center; }
 section h3 .note { text-transform:none; letter-spacing:0; font-weight:400; font-size:11px; }
-.row { display:grid; grid-template-columns:96px 1fr 58px; align-items:center; gap:8px; margin:4px 0; }
+.row { display:grid; grid-template-columns:96px 1fr 58px 20px; align-items:center; gap:8px; margin:4px 0; }
 .row label { color:#cfcfcf; cursor:default; user-select:none; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .row label.changed { color:var(--accent); }
+.row .rst { width:20px; height:20px; padding:0; font-size:13px; line-height:18px; border-radius:10px; visibility:hidden; }
+.row.changed .rst { visibility:visible; }
 .row input[type=number] { width:58px; padding:2px 4px; text-align:right; }
 input[type=range] { width:100%; accent-color:var(--accent); }
 .auto { font-size:11px; color:var(--dim); display:flex; gap:4px; align-items:center; justify-content:flex-end; }
@@ -221,7 +223,44 @@ let curBand = 0, curZone = 1, seq = Date.now(),  // render order; from the clock
 let lastExact = null, quickPending = false;
 
 // ---------- helpers ----------
-function status(msg, err) { const s = $("status"); s.textContent = msg || ""; s.className = err ? "err" : ""; }
+// Error messages in plain language. Our own messages already are; this catches what comes from the browser, Python,
+// LibRaw or NX Studio and says what happened and what to try. The original text stays in the tooltip and the console.
+const PLAIN = [
+  [/failed to fetch|networkerror|load failed|err_connection|connection (refused|reset)/i,
+   "NP3 Editor's background program stopped responding. Close the window and open NP3 Editor again."],
+  [/libraw|unsupported file format|file_?unsupported|data error|corrupt|io error|LibRawIOError|cannot decode/i,
+   "This NEF couldn't be read. It may be damaged or still copying, or it may use a format the built-in engine can't read yet (such as High Efficiency RAW)."],
+  [/not a nikon picture control file|file is truncated|record runs past|after the end marker/i,
+   "This doesn't look like a complete Nikon Picture Control (.NP3) file. Try copying it from the card again."],
+  [/permission ?error|permission denied|access is denied|winerror 5\b|eacces|eperm/i,
+   "Windows wouldn't let NP3 Editor use that file or folder. Close any program that has it open, or choose another folder."],
+  [/no space left|winerror 112|enospc|disk (is )?full|quota/i,
+   "The disk is full. Free up some space and try again."],
+  [/memoryerror|out of memory|allocation failed|invalid array length|array buffer/i,
+   "Not enough memory for that. Close other apps or tabs and try again, or use a smaller photo."],
+  [/timeoutexpired|timed out|timeout/i,
+   "That took too long and was stopped. Try again; if NX Studio is busy, wait for it to finish first."],
+  [/filenotfound|no such file|winerror [23]\b|enoent/i,
+   "That file isn't there any more (moved, renamed, or the drive was unplugged?)."],
+  [/^(TypeError|ReferenceError|KeyError|IndexError|AttributeError|ZeroDivisionError)\b|cannot read propert|is not a function|is not defined|\bundefined\b|\bnull\b|\bNaN\b|\[object |^error$/i,
+   "Something unexpected went wrong. Try again; if it keeps happening, restart NP3 Editor."],
+];
+function plainError(msg) {
+  msg = String(msg && msg.message || msg || "");
+  const typed = /^(TypeError|ReferenceError|KeyError|IndexError|AttributeError|ZeroDivisionError)\b/.test(msg);
+  if (!typed) msg = msg.replace(/^(Error|ValueError|RuntimeError|OSError|Exception|AssertionError): /, "");  // a typed message of ours: drop the type name
+  const i = msg.indexOf(": "), head = i > 0 && i < 40 ? msg.slice(0, i + 2) : "", tail = head ? msg.slice(i + 2) : msg;
+  for (const [re, text] of PLAIN) { if (re.test(tail)) return head + text; if (re.test(msg)) return text; }  // keep our own "Zoom: " style prefix
+  return msg;
+}
+function status(msg, err) {
+  const s = $("status"), raw = msg || "", shown = err ? plainError(raw) : raw;
+  s.textContent = shown; s.className = err ? "err" : ""; s.title = err && shown !== raw ? "Details: " + raw : "";
+  if (err && shown !== raw) console.warn("NP3 Editor:", raw);
+}
+// anything that slips past a try/catch still gets a readable message instead of failing silently
+window.addEventListener("error", e => { if (e.message && !/ResizeObserver/.test(e.message)) status(e.message, true); });
+window.addEventListener("unhandledrejection", e => status(e.reason || "error", true));
 async function api(path, body, raw) {
   if (typeof NP3_LOCAL !== "undefined") return NP3_LOCAL.api(path, body, raw);  // web / iPad build: everything runs in the page
   const r = await fetch(path, body === undefined ? {} : {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)});
@@ -236,27 +275,37 @@ const changedKey = k => orig && JSON.stringify(orig[k]) !== JSON.stringify(st[k]
 const rows = {};
 function slider(parent, key, label, min, max, step, opts = {}) {
   const r = document.createElement("div"); r.className = "row";
-  r.innerHTML = `<label title="double-click: back to the opened value">${label}</label><input type="range" min="${min}" max="${max}" step="${step}"><input type="number" min="${min}" max="${max}" step="${step}">`;
-  const [lab, rng, num] = r.children;
+  r.innerHTML = `<label title="double-click: back to the opened value">${label}</label><input type="range" min="${min}" max="${max}" step="${step}"><input type="number" min="${min}" max="${max}" step="${step}"><button class="rst" title="Reset to the value the profile opened with" aria-label="Reset ${label}">↺</button>`;
+  const [lab, rng, num, rst] = r.children;
   if (opts.gradient) rng.style.background = "none", rng.style.accentColor = opts.gradient;
   const set = (v, fromUser) => {
     v = Math.max(min, Math.min(max, Number(v))); if (isNaN(v)) return;
     rng.value = v; num.value = v;
     if (fromUser) { st[key] = v; changed(key); }
-    lab.classList.toggle("changed", changedKey(key));
+    const ch = changedKey(key) || changedKey(key + "_auto");
+    lab.classList.toggle("changed", ch); r.classList.toggle("changed", ch);
+  };
+  const reset = () => {  // back to the opened value (for a new profile that's the blank value), Auto box included
+    if (!orig || rng.disabled && !rows[key].auto) return;
+    if (rows[key].auto && orig[key + "_auto"] !== undefined && st[key + "_auto"] !== orig[key + "_auto"]) {
+      st[key + "_auto"] = orig[key + "_auto"]; changed(key + "_auto"); syncAll();
+    }
+    if (orig[key] !== undefined) set(orig[key], true);
   };
   rng.addEventListener("input", () => set(rng.value, true));
   num.addEventListener("change", () => set(num.value, true));
-  lab.addEventListener("dblclick", () => { if (orig) set(orig[key], true); });
+  lab.addEventListener("dblclick", reset);
+  rng.addEventListener("dblclick", reset);
+  rst.addEventListener("click", reset);
   parent.appendChild(r);
   rows[key] = { set, lab, rng, num, row: r };
   return rows[key];
 }
 function autoBox(row, key) {
   const a = document.createElement("label"); a.className = "auto"; a.innerHTML = `<input type="checkbox"> Auto`;
-  row.row.children[0].after(a); row.row.style.gridTemplateColumns = "96px 1fr 50px 58px";
+  row.row.children[0].after(a); row.row.style.gridTemplateColumns = "96px 1fr 50px 58px 20px";
   const cb = a.querySelector("input");
-  cb.addEventListener("change", () => { st[key + "_auto"] = cb.checked; changed(key + "_auto"); syncAll(); });
+  cb.addEventListener("change", () => { st[key + "_auto"] = cb.checked; changed(key + "_auto"); syncAll(); row.set(st[key]); });
   row.auto = cb;
 }
 
@@ -280,7 +329,7 @@ ZONES.forEach(([z, lbl], i) => {
 });
 slider($("gradeBox"), "gr_blend", "Blending", 0, 100, 1);
 slider($("gradeBox"), "gr_balance", "Balance", -100, 100, 1);
-document.querySelectorAll("#zoneVals .row").forEach(r => r.style.gridTemplateColumns = "62px 1fr 50px");
+document.querySelectorAll("#zoneVals .row").forEach(r => r.style.gridTemplateColumns = "62px 1fr 50px 20px");
 for (let i = 1; i <= 99; i++) $("slot").add(new Option(String(i).padStart(2, "0"), i));
 
 function showBand() {
