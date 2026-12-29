@@ -27,10 +27,10 @@ function serve(dir) {
     }).listen(0, "127.0.0.1", () => res({srv, url: `http://127.0.0.1:${srv.address().port}/index.html`}));
   });
 }
-function desktop(engine) {  // the Windows app's server, with settings in a scratch folder
+function desktop(engine, session) {  // the Windows app's server, with settings in a scratch folder
   return new Promise((res, rej) => {
     const data = fs.mkdtempSync(path.join(os.tmpdir(), "np3test_"));
-    const env = Object.assign({}, process.env, {NP3_DATA: data, PYTHONUNBUFFERED: "1"}); if (engine === "builtin") env.NP3_ENGINE = "builtin";
+    const env = Object.assign({}, process.env, {NP3_DATA: data, PYTHONUNBUFFERED: "1"}, session ? {} : {NP3_NO_SESSION: "1"}); if (engine === "builtin") env.NP3_ENGINE = "builtin";
     const p = cp.spawn(PY, [path.join(APP, "app.py"), "--no-browser"], {env, cwd: APP});
     let buf = ""; const to = setTimeout(() => rej(new Error("desktop app didn't start")), 30000);
     p.stdout.on("data", d => { buf += d; const m = /running at (http\S+)/.exec(buf); if (m) { clearTimeout(to); res({p, url: m[1] + "/", data}); } });
@@ -101,6 +101,8 @@ function compare(a, b) {  // same text, numbers within tolerance
     ["web-errors", "errortest.js", [url]],
     ["web-export", "exporttest.js", [url, cfg.np3, cfg.nef, "Built-in", path.join(OUT, "shots")]],
     ["web-crop", "croptest.js", [url, cfg.np3, cfg.nef, cfg.nef2, "Built-in", path.join(OUT, "shots")]],
+    ["web-explore", "exploretest.js", [url, cfg.np3, cfg.nef, path.join(OUT, "shots")]],
+    ["web-session", "sessiontest.js", [url, cfg.np3, cfg.nef, cfg.nef2]],
     ["web-decode", "decodetest.js", [url, path.join(OUT, "shots"), ...(cfg.decode || [cfg.nef])]],
   ];
   const webTest = async ([name, s, a]) => {
@@ -135,7 +137,13 @@ function compare(a, b) {  // same text, numbers within tolerance
     fs.rmSync(d.data, {recursive: true, force: true});
   };
   const D = [["desktop-builtin", "builtin", "0"], ["desktop-nx", "nx", "1"]];  // each has its own server and data folder
-  if (JOBS === 1) { await web(); for (const x of D) await desk(x); } else await Promise.all([web(), ...D.map(desk)]);
+  const sess = async () => {  // the PC's session file, on its own server (every other test runs without a saved session)
+    if (!want("desktop-session") || !cfg.np3 || !cfg.nef2) return;
+    const d = await desktop("builtin", true);
+    try { record("desktop-session", await run("sessiontest.js", [d.url, cfg.np3, cfg.nef, cfg.nef2])); record("desktop-explore", await run("exploretest.js", [d.url, cfg.np3, cfg.nef, path.join(OUT, "shots")])); } finally { d.p.kill(); }
+    fs.rmSync(d.data, {recursive: true, force: true});
+  };
+  if (JOBS === 1) { await web(); await sess(); for (const x of D) await desk(x); } else await Promise.all([web(), sess(), ...D.map(desk)]);
   for (const t of W) if (timed(t) && want(t[0])) await webTest(t);
   for (const [name, engine, exact] of D) if (want(name + "-full-resolution") && cfg.np3 && cfg.nef) {
     const d = await desktop(engine);

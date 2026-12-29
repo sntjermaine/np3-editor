@@ -63,6 +63,28 @@ def store_settings(**kw):
     json.dump(s, open(SETTINGS, "w", encoding="utf-8"), indent=1)
 
 
+SESSION = os.path.join(DATA, "session.json")
+
+
+def load_session():
+    """Last session, with only the photos that are still there (a dropped photo's working copy counts)."""
+    try:
+        s = json.load(open(SESSION, encoding="utf-8"))
+    except Exception:
+        return {}
+    for p in s.get("photos") or []:
+        path = p.get("path") or (imported(p["key"]) if p.get("key") else None)
+        p["path"] = path if path and os.path.isfile(path) else None
+    return s
+
+
+def store_session(s):  # written beside the old one, then swapped in: a crash halfway never leaves a broken file
+    tmp = f"{SESSION}.{threading.get_ident()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(s, f)
+    os.replace(tmp, SESSION)
+
+
 def sidecar(np3):
     s = base64.b64encode(np3).decode()
     lines = [s[i:i + 60] for i in range(0, len(s), 60)]
@@ -387,7 +409,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if u.path == "/":
                 return self.send(200, open(os.path.join(RES, "index.html"), "rb").read(), "text/html; charset=utf-8")
-            if u.path in ("/emu.js", "/emu_params.json", "/emu_nn.json", "/lookref.js", "/lookref-worker.js", "/lookref_model.json", "/nefmeta.js", "/jpegenc.js", "/export-worker.js", "/srgb.icc"):
+            if u.path in ("/emu.js", "/emu_params.json", "/emu_nn.json", "/lookref.js", "/lookref-worker.js", "/lookref_model.json", "/nefmeta.js", "/jpegenc.js", "/export-worker.js", "/explore.js", "/srgb.icc"):
                 p = os.path.join(RES, u.path[1:])
                 if not os.path.exists(p):
                     return self.send(404, {"error": "missing " + u.path[1:]})
@@ -395,7 +417,9 @@ class Handler(BaseHTTPRequestHandler):
             if u.path == "/api/config":
                 s = load_settings()
                 return self.send(200, {"saveprocess": bool(SAVEPROCESS), "engine": engine(), "nef_dir": s["nef_dir"],
-                                       "save_dir": s["save_dir"], "version": VERSION})
+                                       "save_dir": s["save_dir"], "version": VERSION, "session": not os.environ.get("NP3_NO_SESSION")})
+            if u.path == "/api/session":  # the look and photos from last time
+                return self.send(200, load_session())
             if u.path == "/api/update":
                 return self.send(200, check_update())
             if u.path == "/api/open":  # only GitHub links, opened in the normal browser
@@ -468,6 +492,9 @@ class Handler(BaseHTTPRequestHandler):
                 except ValueError as e:
                     return self.send(415, {"error": str(e)})
             j = self.body()
+            if u.path == "/api/session":
+                store_session(j)
+                return self.send(200, {"ok": True})
             if u.path == "/api/parse":
                 b = base64.b64decode(j["b64"])
                 st, info = F.parse(b)

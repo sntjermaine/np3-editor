@@ -5,6 +5,8 @@ dist/
 __pycache__/
 # your local files (paths, saved profiles, test renders)
 settings.json
+session.json
+session.json.*.tmp
 saved/
 tools/work/
 *.log

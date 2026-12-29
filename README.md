@@ -50,6 +50,19 @@ Open the project's GitHub Pages address in Safari, then Share > **Add to Home Sc
 NEFs are decoded with [LibRaw-Wasm](https://github.com/ybouane/LibRaw-Wasm) (LibRaw compiled to WebAssembly).
 `tools/build_web.py` assembles the site into `web/`; the `web app` workflow publishes it on every push to `main`.
 
+## Explore
+
+The editor is built for learning by trying things ([why](DESIGN.md)).
+
+- **Undo and redo** (↶ ↷, or Ctrl+Z / Ctrl+Y) cover everything: sliders, the curve, Match, Build look, Revert, even opening another profile.
+- **Hold a slider's name** and the parts of your photo it changes stay lit while the rest goes dark, with one sentence on what it does.
+- **Slider tracks show live colours:** what your photo's own colours would become along the slider.
+- **?** on each group explains it in plain words.
+- **Variations** shows small versions of your photo, each nudged a different way. Tap one and keep going from there. **Surprise me** mixes ideas at random.
+- **Pick up where you left off:** your look, photos and crop positions come back next time, or choose **Start fresh**. On
+  Windows only the photos' locations are remembered. The iPad / web version keeps copies of the last 8 photos (up to 400 MB) in
+  the browser on your device, because web pages can't reopen files by themselves; removing a photo or Clear all deletes its copy.
+
 ## Controls
 
 | Group | Controls |
