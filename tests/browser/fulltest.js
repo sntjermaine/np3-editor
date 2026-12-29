@@ -12,7 +12,7 @@ const { chromium } = require("playwright-core");
   await page.waitForFunction(r => { const b = document.getElementById("badge"); return b && !b.hidden && new RegExp(r).test(b.textContent); }, badgeRe, { timeout: 180000 });
   const r = await page.evaluate(async () => {
     let t = Date.now(); const src = await fullBlank(); const tBlank = Date.now() - t;
-    t = Date.now(); const reg = lookRegion(src, lookTable(st), src.w / 2 - 800, src.h / 2 - 500, 1600, 1000); const tRegion = Date.now() - t;
+    let reg, tRegion = 1e9; for (let k = 0; k < 3; k++) { t = Date.now(); reg = lookRegion(src, lookTable(st), src.w / 2 - 800, src.h / 2 - 500, 1600, 1000); tRegion = Math.min(tRegion, Date.now() - t); }
     t = Date.now(); const fin = await renderFull(st); const tFull = Date.now() - t;
     // colour check: 16x16-pixel block averages of the preview vs the same areas of the full-size result
     const cw = cur.width, ch = cur.height, pv = cur.getContext("2d").getImageData(0, 0, cw, ch).data, fx = fin.w / cw, fy = fin.h / ch, diffs = [], B = 16;

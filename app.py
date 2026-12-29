@@ -93,7 +93,7 @@ def sidecar(np3):
 
 
 RENDER_LOCK = threading.Lock()
-LATEST = {"seq": 0}
+LATEST = {"seq": 0, "full": 0}
 CACHE = {}  # (nef, mtime, np3 hash, width) -> jpeg bytes
 WORK = tempfile.mkdtemp(prefix="np3editor_")
 
@@ -470,7 +470,10 @@ class Handler(BaseHTTPRequestHandler):
                         w, h, data = builtin_base_full(nef)
                     else:
                         np3 = F.build(open(TEMPLATE, "rb").read(), F.BLANK) if mode in ("neutral", "base") else F.build(base, j["state"])
+                        fseq = int(j.get("fseq", 0)); LATEST["full"] = max(LATEST["full"], fseq)
                         with RENDER_LOCK:
+                            if fseq and fseq < LATEST["full"]:
+                                return self.send(204, b"")  # a newer zoomed-in render is waiting; skip this one
                             w, h, data = nx_full(nef, np3)
                     return self.send(200, data, "application/octet-stream", {"X-Width": str(w), "X-Height": str(h)})
                 if engine() == "builtin":

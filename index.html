@@ -84,6 +84,11 @@ input[type=color] { width:32px; height:24px; padding:0; border:1px solid #555; b
 .pinMark { position:absolute; width:18px; height:18px; margin:-9px 0 0 -9px; border:2px solid var(--accent); border-radius:50%; pointer-events:none; color:#fff; font:700 10px/14px system-ui; text-align:center; text-shadow:0 0 3px #000; } #matchInfo.warn { color:var(--accent); }
 #out.picking { cursor:crosshair; }
 #out.split { cursor:ew-resize; touch-action:none; }
+#out { touch-action:none; }
+#out.zoomed { width:100%; height:100%; max-width:none; max-height:none; cursor:grab; }
+#out.zoomed.panning { cursor:grabbing; } #out.zoomed.picking { cursor:crosshair; }
+#zoomSeg { display:inline-flex; } #zoomSeg button { border-radius:0; margin-left:-1px; padding-left:9px; padding-right:9px; }
+#zoomSeg button:first-child { border-radius:6px 0 0 6px; } #zoomSeg button:last-child { border-radius:0 6px 6px 0; }
 #pickMark { position:absolute; width:16px; height:16px; margin:-8px 0 0 -8px; border:2px solid #fff; border-radius:50%; box-shadow:0 0 0 1px #000a; pointer-events:none; }
 /* touch screens (iPad): bigger targets */
 @media (pointer:coarse) {
@@ -177,7 +182,8 @@ input[type=color] { width:32px; height:24px; padding:0; border:1px solid #555; b
       <span class="grow"></span>
       <button id="splitBtn" title="Wipe: drag across the photo to compare">Split view</button>
       <select id="splitMode" title="what the left side shows"><option value="neutral">vs no look</option><option value="original">vs as opened</option></select>
-      <button id="cmpBtn" title="Hold to see the file as you opened it">Hold: before</button>
+      <span id="zoomSeg" title="Zoom (Ctrl + mouse wheel or pinch works too; drag to move around; double-click: Fit / 100%)"><button data-z="fit" class="on">Fit</button><button data-z="1">100%</button><button data-z="1.5">150%</button><button data-z="2">200%</button></span>
+      <button id="cmpBtn" title="Click to switch between the profile as you opened it (before) and your edits (after). Hold to peek">Before</button>
       <button id="neutralBtn" title="Hold to see no look at all">Hold: no look</button>
       <button id="exactBtn" class="on" title="Render with Nikon's engine after you stop dragging">Auto exact render</button>
       <button id="engineBtn" hidden title="Switch between NX Studio previews and the built-in engine">Engine</button>
@@ -208,7 +214,8 @@ const BANDCOL = ["#d33a32","#e3862e","#e2c934","#4ea24a","#3bb4c4","#3d63d6","#8
 const ZONES = [["shadow","Shadows"],["mid","Midtones"],["high","Highlights"]];
 const $ = id => document.getElementById(id);
 let baseB64 = null, orig = null, st = null, info = null, tplCurve = null, tplState = null;
-let curBand = 0, curZone = 1, seq = 0, exactTimer = null, nef = "", neutralImg = null, holdMode = null;
+let curBand = 0, curZone = 1, seq = Date.now(),  // render order; from the clock so a reloaded page never counts backwards
+    exactTimer = null, nef = "", neutralImg = null, holdMode = null;
 let lastExact = null, quickPending = false;
 
 // ---------- helpers ----------
@@ -495,6 +502,7 @@ const builtin = () => cfg.engine === "builtin";
 const FULL = {key: null, img: null, busy: null};
 async function fetchFull(body) {
   const r = await api("/api/render", Object.assign({b64: baseB64 || tplB64, nef, full: true}, body), true);
+  if (!r) return null;  // the server skipped it for a newer request
   const w = +r.headers.get("X-Width"), h = +r.headers.get("X-Height"), rgb = new Uint8Array(await r.arrayBuffer());
   if (!w || !h || rgb.length !== w * h * 3) throw new Error("the full-size image didn't come through");
   return {w, h, rgb};
@@ -516,6 +524,7 @@ function lookRegion(src, lut, x0, y0, w, h, step = 1) {
     const sy = Math.min(src.h - 1, y0 + Math.floor(y * step));
     for (let x = 0; x < ow; x++) {
       const p = (sy * W + Math.min(W - 1, x0 + Math.floor(x * step))) * 3, q = (y * ow + x) * 4;
+      if (!lut) { d[q] = rgb[p]; d[q + 1] = rgb[p + 1]; d[q + 2] = rgb[p + 2]; d[q + 3] = 255; continue; }
       const fr = Math.min(S - 1e-6, rgb[p] / 255 * S), fg = Math.min(S - 1e-6, rgb[p + 1] / 255 * S), fb = Math.min(S - 1e-6, rgb[p + 2] / 255 * S);
       const r0 = fr | 0, g0 = fg | 0, b0 = fb | 0, dr = fr - r0, dg = fg - g0, db = fb - b0, o = ((r0 * N + g0) * N + b0) * 3;
       for (let c = 0; c < 3; c++) {
@@ -584,16 +593,14 @@ function shownAt(pt) {  // 5x5 average of the current render (not the split view
 function matchClear() { M.pins = []; renderPins(); M.src = M.pt = M.shown = null; $("pickMark").hidden = true; $("swFrom").style.background = ""; $("fromHex").value = ""; }
 function placeMark() {
   const m = $("pickMark"), c = $("out"); if (!M.pt || c.hidden || !c.width) { m.hidden = true; return; }
-  const cb = c.getBoundingClientRect(), vb = $("view").getBoundingClientRect();
-  m.style.left = (cb.left - vb.left + (M.pt[0] + .5) * cb.width / c.width) + "px"; m.style.top = (cb.top - vb.top + (M.pt[1] + .5) * cb.height / c.height) + "px"; m.hidden = false;
+  const [mx, my] = ptClient(M.pt); m.style.left = mx + "px"; m.style.top = my + "px"; m.hidden = false;
   placePins();
 }
 function placePins() {
   document.querySelectorAll(".pinMark").forEach(e => e.remove());
   const c = $("out"); if (c.hidden || !c.width) return;
-  const cb = c.getBoundingClientRect(), vb = $("view").getBoundingClientRect();
   M.pins.forEach((q, i) => { if (!q.pt) return; const e = document.createElement("div"); e.className = "pinMark"; e.textContent = i + 1;
-    e.style.left = (cb.left - vb.left + (q.pt[0] + .5) * cb.width / c.width) + "px"; e.style.top = (cb.top - vb.top + (q.pt[1] + .5) * cb.height / c.height) + "px"; $("view").appendChild(e); });
+    const [px, py] = ptClient(q.pt); e.style.left = px + "px"; e.style.top = py + "px"; $("view").appendChild(e); });
 }
 const pinShown = q => (q.pt && shownAt(q.pt)) || EMU.colorOf(EMU.settings(st), q.src);
 function renderPins() {
@@ -637,9 +644,9 @@ $("pickBtn").onclick = () => {
 };
 $("out").addEventListener("pointerdown", e => {
   if (!M.picking || !neutralImg) return;
-  const c = $("out"), b = c.getBoundingClientRect();
-  const x = Math.floor((e.clientX - b.left) * c.width / b.width), y = Math.floor((e.clientY - b.top) * c.height / b.height);
-  if (c.width !== neutralImg.width || c.height !== neutralImg.height) return status("Wait for the preview to finish, then pick again.", true);
+  const c = $("out"), [x, y] = eventPt(e);
+  if (cur.width !== neutralImg.width || cur.height !== neutralImg.height) return status("Wait for the preview to finish, then pick again.", true);
+  if (x < 0 || y < 0 || x >= cur.width || y >= cur.height) return;
   M.pt = [x, y]; M.src = sampleAt(neutralImg.data, neutralImg.width, neutralImg.height, x, y);
   M.picking = false; $("pickBtn").classList.remove("on"); c.classList.remove("picking");
   matchShown(); if (!parseHex($("toHex").value)) setTarget(M.shown);
@@ -760,8 +767,146 @@ $("tintHex").addEventListener("change", () => tintFrom(parseHex($("tintHex").val
 // The pure render lives in `cur`; the visible canvas shows it, with the left part replaced by the comparison.
 const cur = document.createElement("canvas"), splitCache = new Map();
 let splitOn = false, splitX = .5, splitImg = null, splitBusy = false;
+// ---------- zoom ----------
+// Z.z = screen pixels per full-resolution pixel (1 = 100%); Z.cx, Z.cy = centre of the view (0..1 across the photo).
+// The zoomed view is drawn from the full-resolution path; until that's ready (and between renders) the fit-size
+// preview is stretched in its place, so the view always responds at once.
+const Z = {on: false, z: 1, cx: .5, cy: .5, img: null, busy: false, again: false, drag: false, timer: null, exact: null, orig: null, wantExact: 0};
+const dpr = () => window.devicePixelRatio || 1;
+function fullSize() {  // full-resolution size (a guess from the preview until the full image has arrived)
+  if (FULL.img) return [FULL.img.w, FULL.img.h];
+  const k = 6048 / Math.max(cur.width || 1, cur.height || 1); return [Math.round((cur.width || 1) * k), Math.round((cur.height || 1) * k)];
+}
+function viewBox() {  // the visible area in full-resolution pixels (centre clamped so the photo fills the view where it can)
+  const o = $("out"), [fw, fh] = fullSize(), rw = o.width / Z.z, rh = o.height / Z.z;
+  Z.cx = rw >= fw ? .5 : Math.min(1 - rw / 2 / fw, Math.max(rw / 2 / fw, Z.cx));
+  Z.cy = rh >= fh ? .5 : Math.min(1 - rh / 2 / fh, Math.max(rh / 2 / fh, Z.cy));
+  return {x0: Z.cx * fw - rw / 2, y0: Z.cy * fh - rh / 2, rw, rh, fw, fh};
+}
+function fitZ() { const v = $("view").getBoundingClientRect(), [fw, fh] = fullSize(); return Math.min(v.width * dpr() / fw, v.height * dpr() / fh); }
+// screen position <-> preview pixel (the fit-size image the rest of the editor works in)
+function eventPt(e) {
+  const c = $("out"), b = c.getBoundingClientRect();
+  if (!Z.on) return [Math.floor((e.clientX - b.left) * c.width / b.width), Math.floor((e.clientY - b.top) * c.height / b.height)];
+  const v = viewBox(), fx = v.x0 + (e.clientX - b.left) * dpr() / Z.z, fy = v.y0 + (e.clientY - b.top) * dpr() / Z.z;
+  return [Math.floor(fx * cur.width / v.fw), Math.floor(fy * cur.height / v.fh)];
+}
+function ptClient(pt) {  // preview pixel -> position inside #view (CSS px)
+  const c = $("out"), cb = c.getBoundingClientRect(), vb = $("view").getBoundingClientRect();
+  if (!Z.on) return [cb.left - vb.left + (pt[0] + .5) * cb.width / c.width, cb.top - vb.top + (pt[1] + .5) * cb.height / c.height];
+  const v = viewBox(); return [cb.left - vb.left + ((pt[0] + .5) * v.fw / cur.width - v.x0) * Z.z / dpr(), cb.top - vb.top + ((pt[1] + .5) * v.fh / cur.height - v.y0) * Z.z / dpr()];
+}
+function setZoom(z, at) {  // z: "fit" or screen px per full px (in CSS terms: 1 = 100%); at: [clientX, clientY] to zoom around
+  if (!nef || !cur.width) return;
+  const o = $("out");
+  if (z === "fit" || (typeof z === "number" && z * dpr() <= fitZ() * 1.02)) {
+    Z.on = false; o.classList.remove("zoomed"); Z.img = null; o.width = cur.width; o.height = cur.height;
+  } else {
+    let pre = null;
+    if (at) pre = eventPt({clientX: at[0], clientY: at[1]});
+    if (!Z.on) { Z.on = true; o.classList.add("zoomed"); Z.cx = .5; Z.cy = .5; }
+    const v0 = $("view").getBoundingClientRect(); o.width = Math.round(v0.width * dpr()); o.height = Math.round(v0.height * dpr());
+    Z.z = Math.min(4, z) * dpr();
+    if (pre) {  // keep the point under the cursor in place
+      const b = o.getBoundingClientRect(), [fw, fh] = fullSize(), fx = pre[0] * fw / cur.width, fy = pre[1] * fh / cur.height;
+      Z.cx = (fx - ((at[0] - b.left) * dpr() - o.width / 2) / Z.z) / fw; Z.cy = (fy - ((at[1] - b.top) * dpr() - o.height / 2) / Z.z) / fh;
+    }
+    fullBlank().then(() => { present(); }, e => { status("Full resolution: " + e.message, true); setZoom("fit"); });
+  }
+  document.querySelectorAll("#zoomSeg button").forEach(b => b.classList.toggle("on", b.dataset.z === (Z.on ? String(Math.round(Z.z / dpr() * 100) / 100) : "fit")));
+  present();
+}
+const lutKey = s => JSON.stringify(s, (k, v) => (k === "name" || k.endsWith("_auto") || ["sharp", "mid", "clar"].includes(k)) ? undefined : v);
+function zoomKind() { return holdMode === "original" ? "orig" : holdMode === "neutral" ? "neutral" : "now"; }
+function regionOf(kind, x0, y0, w, h, step) {  // what the zoomed view shows, at full resolution: ImageData
+  const src = FULL.img;
+  if (kind === "neutral" || !st) return lookRegion(src, null, x0, y0, w, h, step);
+  const s = kind === "orig" ? orig : st;
+  if (builtin()) return lookRegion(src, lookTable(s), x0, y0, w, h, step);
+  // NX Studio: its exact full render when it's for these settings; else exact + the change since, else the estimate
+  const ex = kind === "orig" ? Z.orig : Z.exact;
+  if (ex && ex.key === lutKey(s) + "|" + nef) return lookRegion(ex.img, null, x0, y0, w, h, step);
+  const now = lookRegion(src, lookTable(s), x0, y0, w, h, step);
+  if (kind === "now" && ex && ex.nef === nef) {
+    const was = lookRegion(src, lookTable(ex.state), x0, y0, w, h, step), e = lookRegion(ex.img, null, x0, y0, w, h, step), d = now.data;
+    for (let i = 0; i < d.length; i += 4) for (let c = 0; c < 3; c++) d[i + c] = e.data[i + c] + d[i + c] - was.data[i + c];
+  }
+  return now;
+}
+function zoomRender() {  // render what's on screen from the full-resolution image (coarser while dragging)
+  if (!Z.on || !FULL.img || !cur.width) return;
+  if (Z.busy) { Z.again = true; return; }
+  Z.busy = true;
+  requestAnimationFrame(() => {
+    try {
+      const v = viewBox(), x0 = Math.max(0, Math.floor(v.x0)), y0 = Math.max(0, Math.floor(v.y0));
+      const x1 = Math.min(v.fw, Math.ceil(v.x0 + v.rw)), y1 = Math.min(v.fh, Math.ceil(v.y0 + v.rh));
+      const coarse = Z.drag || Date.now() - (Z.live || 0) < 250;  // moving (or sliders moving): quarter the work, sharpen after
+      const step = Math.max(Z.z < 1 ? 1 / Z.z : 1, coarse ? 2 : 1), kind = zoomKind(), w = x1 - x0, h = y1 - y0;
+      clearTimeout(Z.refine); if (coarse) Z.refine = setTimeout(() => !Z.drag && zoomRender(), 260);
+      const draw = k => { const im = regionOf(k, x0, y0, w, h, step), c = new OffscreenCanvas(im.width, im.height); c.getContext("2d").putImageData(im, 0, 0); return c; };
+      const split = splitOn && !holdMode ? ($("splitMode").value === "neutral" ? "neutral" : "orig") : null;
+      Z.img = {cv: draw(kind), left: split ? draw(split) : null, x0, y0, w, h, kind, split, key: lutKey(st) + "|" + lutKey(orig) + "|" + nef + "|" + (Z.exact ? Z.exact.key : "") + "|" + (Z.orig ? Z.orig.key : ""), fine: step <= Math.max(1, Z.z < 1 ? 1 / Z.z : 1)};
+    } catch (e) { status("Zoom: " + e.message, true); }
+    Z.busy = false; presentZoom(true);
+    if (Z.again) { Z.again = false; zoomRender(); }
+  });
+}
+function presentZoom(fromRender) {
+  const o = $("out"), x = o.getContext("2d"), v = viewBox(), k = Z.z;
+  x.fillStyle = "#0e0e0e"; x.fillRect(0, 0, o.width, o.height); x.imageSmoothingEnabled = k < 2.5; x.imageSmoothingQuality = "high";
+  const at = (fx, fy) => [(fx - v.x0) * k, (fy - v.y0) * k];
+  const key = lutKey(st) + "|" + lutKey(orig) + "|" + nef + "|" + (Z.exact ? Z.exact.key : "") + "|" + (Z.orig ? Z.orig.key : "");
+  const ok = Z.img && Z.img.key === key && Z.img.kind === zoomKind();
+  if (Z.img && Z.img.key !== key) Z.live = Date.now();
+  const paintLayer = (img, sx) => {  // sx: draw only left of this screen x (split view)
+    if (sx !== undefined) { x.save(); x.beginPath(); x.rect(0, 0, sx, o.height); x.clip(); }
+    if (img) { const [dx, dy] = at(Z.img.x0, Z.img.y0); x.drawImage(img, dx, dy, Z.img.w * k, Z.img.h * k); }
+    else { const [dx, dy] = at(0, 0); x.drawImage(sx !== undefined && splitImg ? splitImg : cur, dx, dy, v.fw * k, v.fh * k); }  // stretched preview until the render lands
+    if (sx !== undefined) x.restore();
+  };
+  paintLayer(ok ? Z.img.cv : null);
+  const split = splitOn && !holdMode;
+  if (split) {
+    const sx = Math.round(splitX * o.width); paintLayer(ok && Z.img.left ? Z.img.left : null, sx);
+    x.fillStyle = "#fff"; x.fillRect(sx - 1, 0, 2, o.height);
+    const f = Math.round(13 * dpr()); x.font = `600 ${f}px system-ui,sans-serif`; x.textBaseline = "bottom";
+    const tag = (t, X, right) => { const w = x.measureText(t).width + f; x.fillStyle = "#000a"; x.fillRect(right ? X - w : X, o.height - f * 2, w, f * 1.6); x.fillStyle = "#fff"; x.fillText(t, (right ? X - w : X) + f / 2, o.height - f * .55); };
+    if (sx > f * 8) tag($("splitMode").value === "neutral" ? "no look" : "as opened", f / 2);
+    if (o.width - sx > f * 6) tag("now", o.width - f / 2, true);
+    if (!splitImg) wantSplit();
+  }
+  placeMark();
+  if (!FULL.img) { badge("busy", "Preparing full resolution… (once per photo)"); return; }
+  if (!ok || (split && !Z.img.left) || (!fromRender && !Z.drag && !Z.img.fine)) zoomRender();
+  if (ok && Z.img.fine) zoomBadge();
+}
+function zoomBadge() {
+  const pct = Math.round(Z.z / dpr() * 100) + "%";
+  if (holdMode === "original") return badge("quick", `Before: file as opened — ${pct}`);
+  if (holdMode === "neutral") return badge("quick", `No look — ${pct}`);
+  if (builtin()) return badge("quick", `Built-in engine — full resolution, ${pct} (sharpening and clarity not shown)`);
+  const exactNow = Z.exact && Z.exact.key === lutKey(st) + "|" + nef;
+  badge(exactNow ? "exact" : "quick", exactNow ? `Exact (Nikon engine) — full resolution, ${pct}` : `Instant estimate at ${pct} — exact render when you stop`);
+  if (!exactNow && $("exactBtn").classList.contains("on")) wantZoomExact();
+}
+function wantZoomExact() {  // NX Studio: fetch the exact full-size render for the current settings after a pause
+  clearTimeout(Z.timer);
+  Z.timer = setTimeout(async () => {
+    if (!Z.on || builtin() || !st) return;
+    const s = clone(st), key = lutKey(s) + "|" + nef, my = ++Z.wantExact;
+    if (Z.exact && Z.exact.key === key) return;
+    try {
+      badge("busy", "Exact full-resolution render (Nikon engine)…");
+      const img = await fetchFull({state: s, mode: "edit", fseq: Date.now() * 1000 + my % 1000});
+      if (!img) return;  // skipped: a newer one is on its way
+      if (my === Z.wantExact && nef + "" === key.split("|").pop()) { Z.exact = {key, img, state: s, nef}; Z.img = null; present(); }
+    } catch (e) { status("Exact render: " + e.message, true); }
+  }, 700);
+}
 function present() {
   const o = $("out"), x = o.getContext("2d");
+  if (Z.on) return presentZoom();
   if (o.width !== cur.width || o.height !== cur.height) { o.width = cur.width; o.height = cur.height; }
   x.drawImage(cur, 0, 0);
   if (!splitOn || holdMode || !cur.width) return;
@@ -806,9 +951,43 @@ $("splitBtn").onclick = () => { if (!nef) return status("Choose a photo first.",
 $("splitMode").onchange = () => { splitImg = null; present(); };
 let splitDrag = false;
 const splitMove = e => { const b = $("out").getBoundingClientRect(); splitX = Math.min(1, Math.max(0, (e.clientX - b.left) / b.width)); present(); };
-$("out").addEventListener("pointerdown", e => { if (!splitOn || M.picking) return; splitDrag = true; $("out").setPointerCapture(e.pointerId); splitMove(e); });
-$("out").addEventListener("pointermove", e => splitDrag && splitMove(e));
-$("out").addEventListener("pointerup", () => splitDrag = false);
+const nearSplit = e => { const b = $("out").getBoundingClientRect(); return Math.abs(e.clientX - b.left - splitX * b.width) < 24; };
+const PTR = new Map(); let pan = null, pinch = null;
+const cap = e => { try { cap(e); } catch (_) {} };
+$("out").addEventListener("pointerdown", e => {
+  PTR.set(e.pointerId, [e.clientX, e.clientY]);
+  if (PTR.size === 2 && nef) {  // two fingers: pinch to zoom
+    splitDrag = false; pan = null; const [a, b] = [...PTR.values()];
+    pinch = {d: Math.hypot(a[0] - b[0], a[1] - b[1]), z: Z.on ? Z.z / dpr() : fitZ() / dpr()}; cap(e); return;
+  }
+  if (M.picking) return;
+  if (splitOn && (!Z.on || nearSplit(e))) { splitDrag = true; cap(e); splitMove(e); return; }
+  if (Z.on) { pan = {x: e.clientX, y: e.clientY, cx: Z.cx, cy: Z.cy}; cap(e); $("out").classList.add("panning"); }
+});
+$("out").addEventListener("pointermove", e => {
+  if (!PTR.has(e.pointerId)) return; PTR.set(e.pointerId, [e.clientX, e.clientY]);
+  if (pinch && PTR.size === 2) { const [a, b] = [...PTR.values()]; Z.drag = true; setZoom(pinch.z * Math.hypot(a[0] - b[0], a[1] - b[1]) / pinch.d, [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]); return; }
+  if (splitDrag) return splitMove(e);
+  if (pan) { const [fw, fh] = fullSize(); Z.drag = true; Z.cx = pan.cx - (e.clientX - pan.x) * dpr() / Z.z / fw; Z.cy = pan.cy - (e.clientY - pan.y) * dpr() / Z.z / fh; present(); }
+});
+const ptrEnd = e => {
+  PTR.delete(e.pointerId); splitDrag = false; $("out").classList.remove("panning");
+  if (PTR.size < 2) pinch = null; if (!PTR.size) { pan = null; if (Z.drag) { Z.drag = false; zoomRender(); } }
+};
+$("out").addEventListener("pointerup", ptrEnd); $("out").addEventListener("pointercancel", ptrEnd);
+$("out").addEventListener("dblclick", e => { if (M.picking || !nef) return; Z.on ? setZoom("fit") : setZoom(1, [e.clientX, e.clientY]); });
+$("view").addEventListener("wheel", e => {
+  if (!nef || !cur.width || $("out").hidden) return;
+  if (e.ctrlKey) {  // Ctrl + wheel, and trackpad pinch: zoom around the pointer
+    e.preventDefault(); const z0 = Z.on ? Z.z / dpr() : fitZ() / dpr(); Z.drag = true; clearTimeout(Z.wheelT); Z.wheelT = setTimeout(() => { Z.drag = false; zoomRender(); }, 200);
+    setZoom(z0 * Math.exp(-e.deltaY * .002), [e.clientX, e.clientY]);
+  } else if (Z.on) {  // wheel / two-finger scroll moves around
+    e.preventDefault(); const [fw, fh] = fullSize(); Z.drag = true; clearTimeout(Z.wheelT); Z.wheelT = setTimeout(() => { Z.drag = false; zoomRender(); }, 200);
+    Z.cx += e.deltaX * dpr() / Z.z / fw; Z.cy += e.deltaY * dpr() / Z.z / fh; present();
+  }
+}, {passive: false});
+document.querySelectorAll("#zoomSeg button").forEach(b => b.onclick = () => setZoom(b.dataset.z === "fit" ? "fit" : +b.dataset.z));
+addEventListener("resize", () => { if (Z.on) setZoom(Z.z / dpr()); });
 
 // ---------- look from a reference ----------
 const RF = {T: null, undo: null, name: "", big: null, kept: [], last: null};
@@ -936,6 +1115,13 @@ async function exactRender() {
 }
 async function holdView(mode, on) {
   if (!nef || !st) return;
+  if (Z.on) {  // zoomed in: the zoomed view draws before / no look itself
+    holdMode = on ? mode : null; Z.img = null;
+    if (on && mode === "original" && !builtin() && baseB64 && !(Z.orig && Z.orig.key === lutKey(orig) + "|" + nef)) {
+      const key = lutKey(orig) + "|" + nef; fetchFull({state: st, mode: "original"}).then(img => { Z.orig = {key, img, nef}; Z.img = null; present(); }, () => {});
+    }
+    present(); if (!on) refresh(true); return;
+  }
   if (on) {
     holdMode = mode; clearTimeout(exactTimer); seq++;
     if (builtin()) {  // computed here: "before" = the profile as opened, "no look" = the blank base itself
@@ -949,15 +1135,21 @@ async function holdView(mode, on) {
       if (holdMode === mode) await showImage(await r.blob(), "exact", mode === "original" ? "Before: file as opened" : "No look (blank Flexible Color)"); } catch (e) { status(e.message, true); }
   } else { holdMode = null; refresh(true); }
 }
-for (const [id, mode] of [["cmpBtn", "original"], ["neutralBtn", "neutral"]]) {
-  $(id).addEventListener("pointerdown", () => holdView(mode, true));
-  $(id).addEventListener("pointerup", () => holdView(mode, false));
-  $(id).addEventListener("pointerleave", () => holdMode === mode && holdView(mode, false));
+$("neutralBtn").addEventListener("pointerdown", () => holdView("neutral", true));
+$("neutralBtn").addEventListener("pointerup", () => holdView("neutral", false));
+$("neutralBtn").addEventListener("pointerleave", () => holdMode === "neutral" && holdView("neutral", false));
+{ // Before: a click switches between before and after; holding it down peeks and lets go on release
+  let t0 = 0, locked = false; const btn = $("cmpBtn");
+  const show = on => { btn.classList.toggle("on", on); btn.textContent = on ? "Before (click for after)" : "Before"; };
+  btn.addEventListener("pointerdown", () => { if (locked) { locked = false; show(false); holdView("original", false); return; } t0 = Date.now(); show(true); holdView("original", true); });
+  btn.addEventListener("pointerup", () => { if (!t0) return; const held = Date.now() - t0 > 400; t0 = 0; if (held) { show(false); holdView("original", false); } else locked = true; });
+  btn.addEventListener("pointerleave", () => { if (t0 && Date.now() - t0 > 400) { t0 = 0; show(false); holdView("original", false); } });
+  window.beforeOff = () => { if (locked || t0) { locked = false; t0 = 0; show(false); if (holdMode === "original") holdView("original", false); } };
 }
 $("exactBtn").onclick = () => { $("exactBtn").classList.toggle("on"); if ($("exactBtn").classList.contains("on")) refresh(true); };
 
 async function pickNef(path, it) {
-  nef = path; exact = null; matchClear(); splitCache.clear(); FULL.key = null; FULL.img = null; FULL.busy = null; if (!path) return;
+  nef = path; exact = null; matchClear(); splitCache.clear(); FULL.key = null; FULL.img = null; FULL.busy = null; Z.exact = Z.orig = null; if (Z.on) setZoom("fit"); if (window.beforeOff) beforeOff(); if (!path) return;
   const dk = (builtin() ? "b|" : "n|") + path + "|" + (it ? it.id : ""), hit = COL.decoded.get(dk);
   if (hit) {  // decoded a moment ago: show it straight away
     COL.decoded.delete(dk); COL.decoded.set(dk, hit); neutralImg = hit; $("hint").hidden = true; $("out").hidden = false;
@@ -1061,7 +1253,7 @@ function clearAll() {
   const n = COL.items.length; COL.items.forEach(it => { if (it.thumb) URL.revokeObjectURL(it.thumb); if (it.nef && typeof NP3_LOCAL !== "undefined") NP3_LOCAL.dropPhoto(it.nef); }); COL.items = []; COL.thumbQ = []; COL.decoded.clear(); COL.cur = null;
   closePhoto(); renderStrip(); status(`Cleared ${plural(n, "photo")} from the list. Your original files weren't touched.`);
 }
-function closePhoto() { nef = ""; neutralImg = null; FULL.key = null; FULL.img = null; FULL.busy = null; exact = null; matchClear(); splitCache.clear(); $("out").hidden = true; $("badge").hidden = true; $("hint").hidden = false; }
+function closePhoto() { if (Z.on) setZoom("fit"); nef = ""; neutralImg = null; FULL.key = null; FULL.img = null; FULL.busy = null; exact = null; matchClear(); splitCache.clear(); $("out").hidden = true; $("badge").hidden = true; $("hint").hidden = false; }
 $("addBtn").onclick = async () => {
   if (window.pywebview && pywebview.api && pywebview.api.pick_photos) { const ps = await pywebview.api.pick_photos(); if (ps && ps.length) addPaths(ps); return; }
   $("photoFile").click();

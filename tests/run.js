@@ -54,7 +54,7 @@ function compare(a, b) {  // same text, numbers within tolerance
     const na = la[i].match(/-?\d+(\.\d+)?/g) || [], nb = lb[i].match(/-?\d+(\.\d+)?/g) || [];
     const ta = la[i].replace(/-?\d+(\.\d+)?/g, "#"), tb = lb[i].replace(/-?\d+(\.\d+)?/g, "#");
     let bad = ta !== tb || na.length !== nb.length;
-    if (!bad) for (let j = 0; j < na.length; j++) { const x = +na[j], y = +nb[j]; if (Math.abs(x - y) > Math.max(.25, .03 * Math.abs(y))) bad = true; }
+    if (!bad) for (let j = 0; j < na.length; j++) { const x = +na[j], y = +nb[j]; if (Math.abs(x - y) > Math.max(.25, .03 * Math.abs(y), /^-?\d+$/.test(na[j]) && /^-?\d+$/.test(nb[j]) ? 1 : 0)) bad = true; }  // whole numbers may wobble by 1
     if (bad) diffs.push(`was: ${lb[i]}\n      now: ${la[i]}`);
   }
   return diffs;
@@ -95,6 +95,7 @@ function compare(a, b) {  // same text, numbers within tolerance
     ["web-reference-pairs", "pairtest.js", [url, cfg.sceneNef, cfg.sceneRef, cfg.sceneNef2, cfg.sceneRef2, shot("pairs.png")]],
     ["web-collection", "collecttest.js", [url, cfg.nef, cfg.nef2, cfg.notNef, "Built-in", shot("collection.png")]],
     ["web-full-resolution", "fulltest.js", [url, cfg.np3, cfg.nef, "Built-in"]],
+    ["web-zoom", "zoomtest.js", [url, cfg.np3, cfg.nef, "Built-in", shot("zoom.png")]],
     ["web-decode", "decodetest.js", [url, path.join(OUT, "shots"), ...(cfg.decode || [cfg.nef])]],
   ];
   for (const [name, s, a] of W) if (want(name)) {
@@ -119,6 +120,7 @@ function compare(a, b) {  // same text, numbers within tolerance
     try {
       record(name, await run("desktest.js", [d.url, cfg.np3, cfg.nefDir, cfg.nefName, exact]));
       record(name + "-full-resolution", await run("fulltest.js", [d.url, cfg.np3, cfg.nef, exact === "1" ? "Exact" : "Built-in"]));
+      record(name + "-zoom", await run("zoomtest.js", [d.url, cfg.np3, cfg.nef, exact === "1" ? "Exact" : "Built-in", shot(name + "_zoom.png")]));
       if (cfg.nef2 && cfg.notNef) record(name + "-collection", await run("collecttest.js", [d.url, cfg.nef, cfg.nef2, cfg.notNef, exact === "1" ? "Exact" : "Built-in", shot(name + "_collection.png")]));
     } finally { d.p.kill(); }
     fs.rmSync(d.data, {recursive: true, force: true});

@@ -6,7 +6,7 @@ const { chromium } = require("playwright-core");
   const errors = []; page.on("pageerror", e => errors.push(e.message));
   await page.goto(url);
   await page.waitForFunction(() => document.getElementById("ver").textContent.length > 0, null, { timeout: 20000 });
-  await page.waitForFunction(() => { const e = document.getElementById("engineBtn"); return e.hidden || e.textContent.includes(":"); }, null, { timeout: 20000 });
+  await page.waitForFunction(() => typeof cfg === "object" && cfg.version && (!cfg.saveprocess || document.getElementById("engineBtn").textContent.includes(":")), null, { timeout: 20000 });
   console.log("engine button:", await page.textContent("#engineBtn"), "| exact button hidden:", await page.isHidden("#exactBtn"));
   await page.setInputFiles("#openFile", np3);
   await page.waitForFunction(() => document.getElementById("fileLabel").textContent.length > 0);
