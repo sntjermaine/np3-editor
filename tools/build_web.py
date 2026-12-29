@@ -69,6 +69,8 @@ self.addEventListener("fetch", e => {{
 """
 open(os.path.join(OUT, "sw.js"), "w", encoding="utf-8").write(sw)
 open(os.path.join(OUT, "THIRD_PARTY.txt"), "w", encoding="utf-8").write(
+    "NP3 Editor: Copyright (c) 2026 sntjermaine, CC BY-NC-SA 4.0 (creativecommons.org/licenses/by-nc-sa/4.0) with a\n"
+    "permission for paid photo and video work: github.com/sntjermaine/np3-editor/blob/main/EXCEPTIONS.md\n\n"
     "libraw/ : libraw-wasm 1.6.0 (ISC licence, github.com/ybouane/LibRaw-Wasm), a WebAssembly build of LibRaw\n"
     "(LibRaw is available under LGPL 2.1 or CDDL 1.0, www.libraw.org).\n"
     "Nikon, NX Studio and Picture Control are trademarks of Nikon Corporation. This project is independent and unofficial.\n")

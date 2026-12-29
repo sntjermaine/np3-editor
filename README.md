@@ -131,6 +131,14 @@ Rebuilding the models needs NX Studio and `np3lib` from the camera-match-test to
 The app checks this repository's latest GitHub Release once at startup and shows a banner when a newer version exists.
 It only reads the public release list and sends nothing about you. Set `UPDATE_REPO` in `app.py` to `owner/repo`.
 
+## License
+
+**Free for the community, not for sale.** Use it, learn from it, change it and share it. Just don't sell it.
+
+- [CC BY-NC-SA 4.0](LICENSE): give credit, no commercial use, and share modified versions under the same terms.
+- **Paid photo and video work is fine.** See the [permission for photographers](EXCEPTIONS.md). Your photos are yours.
+- Versions up to v0.5.0 were released under MIT and stay that way. Third-party parts keep their own licenses. See [NOTICE](NOTICE.md).
+
 ## Not affiliated with Nikon
 
 Nikon, NX Studio and Picture Control are trademarks of Nikon Corporation. This project is independent and unofficial.
