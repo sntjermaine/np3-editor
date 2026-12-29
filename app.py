@@ -564,6 +564,7 @@ class Dialogs:
 
 
 def main():
+    ThreadingHTTPServer.allow_reuse_address = False  # on Windows "reuse" lets two copies share one port and answer each other's pages
     try:
         srv = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
     except OSError:  # port busy (another copy running?) - take any free one

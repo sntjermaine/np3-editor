@@ -61,6 +61,7 @@ NEFs are decoded with [LibRaw-Wasm](https://github.com/ybouane/LibRaw-Wasm) (Lib
 | Color Grading | Shadows, midtones and highlights (hue wheel and brightness), Blending, Balance |
 | Tone curve | Up to 20 points. Drag a point; double-click to add or remove one |
 | Zoom | **Fit / 100% / 150% / 200%** above the photo, or double-click, Ctrl + mouse wheel, or pinch on iPad; drag (or scroll) to move around. Zoomed in, the photo is full resolution; with NX Studio the exact full-size render arrives when you stop |
+| 65:24 | A panoramic frame like the XPan's. Drag the photo up or down to place it (left or right on a portrait photo); each photo remembers its own position. Export JPEG then saves just the frame (6048 × 2232 on the Zf) with `65x24` in the name. The NEF and the NP3 aren't changed |
 | Before | Click to switch between the profile as you opened it and your edits; hold to peek. The split view still wipes between them |
 | Export JPEG | Saves the photo with your look as a full-resolution JPEG (quality 92, sRGB profile, upright), framed like the camera's own JPEGs (6048 × 4032 on the Zf; 16:9 and other in-camera crops kept). Named like `DSC_1234_EMBER R02.jpg`; on Windows it goes to `Documents\NP3 Editor\JPEG` and never overwrites (adds `_2`, `_3`…), on iPad it downloads. Camera, lens, exposure and date are kept; GPS, serial numbers and the camera's own Picture Control are left out, and the applied look is recorded instead. With NX Studio it's NX's own render; with the built-in engine it's NP3 Editor's rendering (no sharpening/clarity) and may differ slightly from the camera's |
 | Look from a reference | Drop in any image (a film still, a photo you love, a Fuji JPEG) and Build look sets the curve, saturation, Color Blender and Color Grading toward its style, with a Strength slider. If the reference shows the same moment as your photo (a Fuji JPEG shot alongside, or this photo edited elsewhere) it's detected and matched pixel by pixel; Keep this pair adds more pairs to fit together |
@@ -137,6 +138,7 @@ It only reads the public release list and sends nothing about you. Set `UPDATE_R
 
 - [CC BY-NC-SA 4.0](LICENSE): give credit, no commercial use, and share modified versions under the same terms.
 - **Paid photo and video work is fine.** See the [permission for photographers](EXCEPTIONS.md). Your photos are yours.
+- **Looks you make are yours too**, to share or sell. The tool itself isn't for sale, on its own or built into something else.
 - Versions up to v0.5.0 were released under MIT and stay that way. Third-party parts keep their own licenses. See [NOTICE](NOTICE.md).
 
 ## Not affiliated with Nikon

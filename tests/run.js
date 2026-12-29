@@ -3,12 +3,13 @@
 //   node tests/run.js              run and compare with tests/baseline/
 //   node tests/run.js --baseline   run and save the results as the new baseline
 //   node tests/run.js --only web   run only tests whose name contains "web"
+//   node tests/run.js --jobs 1     one test at a time (default: 4 web tests at once, beside the two desktop runs)
 // Photos and profiles come from tests/local.json (your own files, never committed): see local.example.json.
 "use strict";
 const fs = require("fs"), path = require("path"), http = require("http"), cp = require("child_process"), crypto = require("crypto"), os = require("os");
 const T = __dirname, APP = path.join(T, ".."), OUT = path.join(T, "results"), BASE = path.join(T, "baseline");
 const arg = n => { const i = process.argv.indexOf(n); return i < 0 ? null : process.argv[i + 1] || true; };
-const SAVE = !!arg("--baseline"), ONLY = arg("--only");
+const SAVE = !!arg("--baseline"), ONLY = arg("--only"), JOBS = Math.max(1, +arg("--jobs") || 4);
 const cfg = JSON.parse(fs.readFileSync(path.join(T, "local.json"), "utf8"));
 fs.rmSync(OUT, {recursive: true, force: true}); fs.mkdirSync(path.join(OUT, "shots"), {recursive: true});
 const PY = process.env.PYTHON || "python";
@@ -99,10 +100,11 @@ function compare(a, b) {  // same text, numbers within tolerance
     ["web-reset", "resettest.js", [url, cfg.np3, cfg.nef]],
     ["web-errors", "errortest.js", [url]],
     ["web-export", "exporttest.js", [url, cfg.np3, cfg.nef, "Built-in", path.join(OUT, "shots")]],
+    ["web-crop", "croptest.js", [url, cfg.np3, cfg.nef, cfg.nef2, "Built-in", path.join(OUT, "shots")]],
     ["web-decode", "decodetest.js", [url, path.join(OUT, "shots"), ...(cfg.decode || [cfg.nef])]],
   ];
-  for (const [name, s, a] of W) if (want(name)) {
-    if (a.some(x => !x)) { console.log(`skipped            ${name} (set its files in local.json)`); continue; }
+  const webTest = async ([name, s, a]) => {
+    if (a.some(x => !x)) { console.log(`skipped            ${name} (set its files in local.json)`); return; }
     const r = await run(s, a), img = [];
     if (name === "web-decode") {  // the decoded, rendered photos themselves must not change
       for (const nef of cfg.decode || [cfg.nef]) {
@@ -113,22 +115,35 @@ function compare(a, b) {  // same text, numbers within tolerance
       }
     }
     record(name, r, img);
-  }
-  srv.close();
+  };
+  const timed = t => t[0] === "web-full-resolution";  // measures speed: runs alone, after everything else
+  const queue = W.filter(t => want(t[0]) && !timed(t)), lane = async () => { while (queue.length) await webTest(queue.shift()); };
+  const web = async () => { await Promise.all(Array.from({length: JOBS}, lane)); };
 
   // 3. Windows app: built-in engine, then NX Studio
-  for (const [name, engine, exact] of [["desktop-builtin", "builtin", "0"], ["desktop-nx", "nx", "1"]]) if (want(name)) {
-    if (!cfg.np3 || !cfg.nefDir || !cfg.nefName) { console.log(`skipped            ${name} (set np3, nefDir, nefName in local.json)`); continue; }
+  const desk = async ([name, engine, exact]) => {
+    if (!want(name) && !(ONLY && ONLY.startsWith(name))) return;
+    if (!cfg.np3 || !cfg.nefDir || !cfg.nefName) { console.log(`skipped            ${name} (set np3, nefDir, nefName in local.json)`); return; }
     const d = await desktop(engine);
     try {
       record(name, await run("desktest.js", [d.url, cfg.np3, cfg.nefDir, cfg.nefName, exact]));
-      record(name + "-full-resolution", await run("fulltest.js", [d.url, cfg.np3, cfg.nef, exact === "1" ? "Exact" : "Built-in"]));
       record(name + "-zoom", await run("zoomtest.js", [d.url, cfg.np3, cfg.nef, exact === "1" ? "Exact" : "Built-in", shot(name + "_zoom.png")]));
       record(name + "-export", await run("exporttest.js", [d.url, cfg.np3, cfg.nef, exact === "1" ? "Exact" : "Built-in", path.join(OUT, "shots")]));
+      if (cfg.nef2) record(name + "-crop", await run("croptest.js", [d.url, cfg.np3, cfg.nef, cfg.nef2, exact === "1" ? "Exact" : "Built-in", path.join(OUT, "shots")]));
       if (cfg.nef2 && cfg.notNef) record(name + "-collection", await run("collecttest.js", [d.url, cfg.nef, cfg.nef2, cfg.notNef, exact === "1" ? "Exact" : "Built-in", shot(name + "_collection.png")]));
     } finally { d.p.kill(); }
     fs.rmSync(d.data, {recursive: true, force: true});
+  };
+  const D = [["desktop-builtin", "builtin", "0"], ["desktop-nx", "nx", "1"]];  // each has its own server and data folder
+  if (JOBS === 1) { await web(); for (const x of D) await desk(x); } else await Promise.all([web(), ...D.map(desk)]);
+  for (const t of W) if (timed(t) && want(t[0])) await webTest(t);
+  for (const [name, engine, exact] of D) if (want(name + "-full-resolution") && cfg.np3 && cfg.nef) {
+    const d = await desktop(engine);
+    try { record(name + "-full-resolution", await run("fulltest.js", [d.url, cfg.np3, cfg.nef, exact === "1" ? "Exact" : "Built-in"])); }
+    finally { d.p.kill(); }
+    fs.rmSync(d.data, {recursive: true, force: true});
   }
+  srv.close();
 
   // 4. originals untouched
   const changed = nefs.filter(p => !fs.existsSync(p) || sha(p) !== before[p]);

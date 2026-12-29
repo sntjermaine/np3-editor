@@ -87,6 +87,7 @@ input[type=color] { width:32px; height:24px; padding:0; border:1px solid #555; b
 #out.picking { cursor:crosshair; }
 #out.split { cursor:ew-resize; touch-action:none; }
 #out { touch-action:none; }
+#out.crop { cursor:ns-resize; } #out.crop.turn { cursor:ew-resize; }
 #out.zoomed { width:100%; height:100%; max-width:none; max-height:none; cursor:grab; }
 #out.zoomed.panning { cursor:grabbing; } #out.zoomed.picking { cursor:crosshair; }
 #zoomSeg { display:inline-flex; } #zoomSeg button { border-radius:0; margin-left:-1px; padding-left:9px; padding-right:9px; }
@@ -186,6 +187,7 @@ input[type=color] { width:32px; height:24px; padding:0; border:1px solid #555; b
       <button id="splitBtn" title="Wipe: drag across the photo to compare">Split view</button>
       <select id="splitMode" title="what the left side shows"><option value="neutral">vs no look</option><option value="original">vs as opened</option></select>
       <span id="zoomSeg" title="Zoom (Ctrl + mouse wheel or pinch works too; drag to move around; double-click: Fit / 100%)"><button data-z="fit" class="on">Fit</button><button data-z="1">100%</button><button data-z="1.5">150%</button><button data-z="2">200%</button></span>
+      <button id="cropBtn" title="Panoramic 65:24 frame (like the XPan). Drag the photo to place it; Export JPEG saves just the frame. Your NEF isn't changed">65:24</button>
       <button id="cmpBtn" title="Click to switch between the profile as you opened it (before) and your edits (after). Hold to peek">Before</button>
       <button id="neutralBtn" title="Hold to see no look at all">Hold: no look</button>
       <button id="exactBtn" class="on" title="Render with Nikon's engine after you stop dragging">Auto exact render</button>
@@ -604,7 +606,7 @@ function paint(est, useExact, cls, text) {
     for (let c = 0; c < 3; c++) d[p + c] = (useExact ? exact.data[p + c] / 255 + est[i * 3 + c] - exact.est[i * 3 + c] : est[i * 3 + c]) * 255;
     d[p + 3] = 255;
   }
-  cur.width = w; cur.height = h; ctx.putImageData(img, 0, 0); present(); badge(cls, text); matchShown();
+  cur.width = w; cur.height = h; ctx.putImageData(img, 0, 0); badge(cls, text); present(); matchShown();  // present last: zoomed in, it writes its own badge
 }
 // Last exact render + the model's estimate for its settings: while you drag, show exact + (estimate(now) - estimate(then)),
 // so the model only has to get your latest change right, not the whole look.
@@ -617,7 +619,7 @@ function quickRender() {
 }
 const detailOnly = () => st && tplState && ["sharp","mid","clar","sharp_auto","mid_auto","clar_auto"].some(k => st[k] !== undefined && st[k] !== tplState[k]);function badge(cls, text) { const b = $("badge"); b.hidden = false; b.className = cls; b.id = "badge"; b.textContent = text; }
 function showImage(blob, cls, text) {
-  return new Promise(res => { const im = new Image(); im.onload = () => { cur.width = im.width; cur.height = im.height; cur.getContext("2d").drawImage(im, 0, 0); URL.revokeObjectURL(im.src); present(); badge(cls, text); matchShown(); res(); }; im.src = URL.createObjectURL(blob); });
+  return new Promise(res => { const im = new Image(); im.onload = () => { cur.width = im.width; cur.height = im.height; cur.getContext("2d").drawImage(im, 0, 0); URL.revokeObjectURL(im.src); badge(cls, text); present(); matchShown(); res(); }; im.src = URL.createObjectURL(blob); });
 }
 
 // ---------- colour match (Color Blender) and tint from hex (Grading) ----------
@@ -838,6 +840,41 @@ function zoomOrigin() {  // where full-resolution pixel (0,0) sits on the canvas
   const v = viewBox(); return [Math.round(-v.x0 * Z.z), Math.round(-v.y0 * Z.z), v];
 }
 function fitZ() { const v = $("view").getBoundingClientRect(), [fw, fh] = fullSize(); return Math.min(v.width * dpr() / fw, v.height * dpr() / fh); }
+// ---------- 65:24 crop ----------
+// A frame inside the camera's own frame: the long side stays whole and the short side is cut, so a portrait photo gets a
+// tall 24:65. Same sizes as the Zf firmware mod (6048 x 2232: the short side is a multiple of 8). The button is for all
+// photos; where the frame sits is remembered per photo (0..1 of the room it has). Only the view and Export JPEG use it.
+const CROP = {on: false, drag: null};
+const cropPos = () => COL.cur && COL.cur.cropPos !== undefined ? COL.cur.cropPos : .5;
+function cropIn(w, h, pos) {  // the 65:24 rectangle inside a w x h frame
+  const turn = h > w, L = Math.max(w, h), S = Math.min(w, h), s = Math.min(S, Math.floor(L * 24 / 65 / 8) * 8), at = Math.round(pos * (S - s));
+  return turn ? {l: at, t: 0, w: s, h: L, turn, room: S - s} : {l: 0, t: at, w: L, h: s, turn, room: S - s};
+}
+function cropRect() {  // the frame as fractions of the photo as it's shown (the built-in engine shows a few pixels more than the camera)
+  const meta = COL.cur && COL.cur.meta, c = meta && meta.crop; let [w, h] = fullSize();
+  if (!FULL.img && builtin() && c) { w = 2 * c.left + c.width; h = 2 * c.top + c.height; if (meta.orientation >= 5) [w, h] = [h, w]; }  // full image not decoded yet: the crop is centred in it
+  const f = (builtin() && frameRect(w, h, meta)) || {l: 0, t: 0, w, h}, r = cropIn(f.w, f.h, cropPos());
+  return {x: (f.l + r.l) / w, y: (f.t + r.t) / h, w: r.w / w, h: r.h / h, turn: r.turn, room: r.room / (r.turn ? w : h), px: [r.w, r.h]};
+}
+function drawCrop(x, X, Y, W, H, line) {  // dim what's outside; the photo covers X, Y, W, H on the canvas
+  if (!CROP.on) return;
+  const r = cropRect(), l = Math.round(X + r.x * W), t = Math.round(Y + r.y * H), w = Math.round(r.w * W), h = Math.round(r.h * H);
+  x.save(); x.beginPath(); x.rect(X, Y, W, H); x.rect(l, t, w, h); x.fillStyle = "rgba(0,0,0,.72)"; x.fill("evenodd");
+  x.strokeStyle = "#ffffffb0"; x.lineWidth = line; x.strokeRect(l + line / 2, t + line / 2, w - line, h - line); x.restore();
+  $("out").classList.toggle("turn", r.turn);
+}
+async function readFrame(it) {  // the open photo's own frame and rotation, from its first bytes
+  if (!it || it.meta || it !== COL.cur) return;
+  try { const head = await nefHead(); if (head) it.meta = NEFMETA.parse(head); } catch (e) { return; }
+  if (CROP.on && it === COL.cur && cur.width) present();
+}
+function setCrop(on) {
+  CROP.on = on; CROP.drag = null; $("cropBtn").classList.toggle("on", on); $("out").classList.toggle("crop", on); if (!on) $("out").classList.remove("turn");
+  if (!nef || !cur.width) return; present();
+  if (on) { const r = cropRect(); status(`65:24 frame on: drag the photo ${r.turn ? "left or right" : "up or down"} to place it${Z.on ? " (in Fit view)" : ""}. Export JPEG saves ${r.px[0]} × ${r.px[1]}.`); }
+  else status("65:24 frame off: Export JPEG saves the whole photo.");
+}
+$("cropBtn").onclick = () => { if (!nef) return status("Choose a photo first.", true); setCrop(!CROP.on); };
 // screen position <-> preview pixel (the fit-size image the rest of the editor works in)
 function eventPt(e) {
   const c = $("out"), b = c.getBoundingClientRect();
@@ -920,9 +957,10 @@ function presentZoom(fromRender) {
     if (sx !== undefined) x.restore();
   };
   paintLayer(ok ? Z.img.cv : null);
-  const split = splitOn && !holdMode;
+  const split = splitOn && !holdMode, sx = Math.round(splitX * o.width);
+  if (split) paintLayer(ok && Z.img.left ? Z.img.left : null, sx);
+  drawCrop(x, ox, oy, v.fw * k, v.fh * k, Math.max(1, Math.round(dpr())));
   if (split) {
-    const sx = Math.round(splitX * o.width); paintLayer(ok && Z.img.left ? Z.img.left : null, sx);
     x.fillStyle = "#fff"; x.fillRect(sx - 1, 0, 2, o.height);
     const f = Math.round(13 * dpr()); x.font = `600 ${f}px system-ui,sans-serif`; x.textBaseline = "bottom";
     const tag = (t, X, right) => { const w = x.measureText(t).width + f; x.fillStyle = "#000a"; x.fillRect(right ? X - w : X, o.height - f * 2, w, f * 1.6); x.fillStyle = "#fff"; x.fillText(t, (right ? X - w : X) + f / 2, o.height - f * .55); };
@@ -963,10 +1001,11 @@ function present() {
   if (Z.on) return presentZoom();
   if (o.width !== cur.width || o.height !== cur.height) { o.width = cur.width; o.height = cur.height; }
   x.drawImage(cur, 0, 0);
-  if (!splitOn || holdMode || !cur.width) return;
-  if (!splitImg) { wantSplit(); return; }
+  const crop = () => cur.width && drawCrop(x, 0, 0, o.width, o.height, Math.max(1, Math.round(o.width / (o.clientWidth || o.width))));
+  if (!splitOn || holdMode || !cur.width) return crop();
+  if (!splitImg) { crop(); wantSplit(); return; }
   const sx = Math.round(splitX * o.width);
-  x.drawImage(splitImg, 0, 0, splitImg.width * splitX, splitImg.height, 0, 0, sx, o.height);
+  x.drawImage(splitImg, 0, 0, splitImg.width * splitX, splitImg.height, 0, 0, sx, o.height); crop();
   x.fillStyle = "#fff"; x.fillRect(sx - 1, 0, 2, o.height);
   const f = Math.max(12, Math.round(o.width / 70)); x.font = `600 ${f}px system-ui,sans-serif`; x.textBaseline = "bottom";
   const tag = (t, X, right) => { const w = x.measureText(t).width + f; x.fillStyle = "#000a"; x.fillRect(right ? X - w : X, o.height - f * 2, w, f * 1.6); x.fillStyle = "#fff"; x.fillText(t, (right ? X - w : X) + f / 2, o.height - f * .55); };
@@ -1007,25 +1046,31 @@ let splitDrag = false;
 const splitMove = e => { const b = $("out").getBoundingClientRect(); splitX = Math.min(1, Math.max(0, (e.clientX - b.left) / b.width)); present(); };
 const nearSplit = e => { const b = $("out").getBoundingClientRect(); return Math.abs(e.clientX - b.left - splitX * b.width) < 24; };
 const PTR = new Map(); let pan = null, pinch = null;
-const cap = e => { try { cap(e); } catch (_) {} };
+const cap = e => { try { $("out").setPointerCapture(e.pointerId); } catch (_) {} };  // keep the drag when the pointer leaves the photo
 $("out").addEventListener("pointerdown", e => {
   PTR.set(e.pointerId, [e.clientX, e.clientY]);
   if (PTR.size === 2 && nef) {  // two fingers: pinch to zoom
+    if (CROP.drag) { COL.cur.cropPos = CROP.drag.pos; CROP.drag = null; }
     splitDrag = false; pan = null; const [a, b] = [...PTR.values()];
     pinch = {d: Math.hypot(a[0] - b[0], a[1] - b[1]), z: Z.on ? Z.z / dpr() : fitZ() / dpr()}; cap(e); return;
   }
   if (M.picking) return;
-  if (splitOn && (!Z.on || nearSplit(e))) { splitDrag = true; cap(e); splitMove(e); return; }
+  if (splitOn && (nearSplit(e) || (!Z.on && !CROP.on))) { splitDrag = true; cap(e); splitMove(e); return; }
+  if (CROP.on && !Z.on && COL.cur) { CROP.drag = {x: e.clientX, y: e.clientY, pos: cropPos()}; cap(e); return; }
   if (Z.on) { pan = {x: e.clientX, y: e.clientY, cx: Z.cx, cy: Z.cy}; cap(e); $("out").classList.add("panning"); }
 });
 $("out").addEventListener("pointermove", e => {
   if (!PTR.has(e.pointerId)) return; PTR.set(e.pointerId, [e.clientX, e.clientY]);
   if (pinch && PTR.size === 2) { const [a, b] = [...PTR.values()]; Z.drag = true; setZoom(pinch.z * Math.hypot(a[0] - b[0], a[1] - b[1]) / pinch.d, [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]); return; }
   if (splitDrag) return splitMove(e);
+  if (CROP.drag) {
+    const b = $("out").getBoundingClientRect(), r = cropRect(), d = r.turn ? (e.clientX - CROP.drag.x) / b.width : (e.clientY - CROP.drag.y) / b.height;
+    if (r.room > 0) COL.cur.cropPos = Math.min(1, Math.max(0, CROP.drag.pos + d / r.room)); present(); return;
+  }
   if (pan) { const [fw, fh] = fullSize(); Z.drag = true; Z.cx = pan.cx - (e.clientX - pan.x) * dpr() / Z.z / fw; Z.cy = pan.cy - (e.clientY - pan.y) * dpr() / Z.z / fh; present(); }
 });
 const ptrEnd = e => {
-  PTR.delete(e.pointerId); splitDrag = false; $("out").classList.remove("panning");
+  PTR.delete(e.pointerId); splitDrag = false; CROP.drag = null; $("out").classList.remove("panning");
   if (PTR.size < 2) pinch = null; if (!PTR.size) { pan = null; if (Z.drag) { Z.drag = false; zoomRender(); } }
 };
 $("out").addEventListener("pointerup", ptrEnd); $("out").addEventListener("pointercancel", ptrEnd);
@@ -1204,6 +1249,7 @@ $("exactBtn").onclick = () => { $("exactBtn").classList.toggle("on"); if ($("exa
 
 async function pickNef(path, it) {
   nef = path; exact = null; matchClear(); splitCache.clear(); FULL.key = null; FULL.img = null; FULL.busy = null; Z.exact = Z.orig = null; if (Z.on) setZoom("fit"); if (window.beforeOff) beforeOff(); if (!path) return;
+  readFrame(it);
   const dk = (builtin() ? "b|" : "n|") + path + "|" + (it ? it.id : ""), hit = COL.decoded.get(dk);
   if (hit) {  // decoded a moment ago: show it straight away
     COL.decoded.delete(dk); COL.decoded.set(dk, hit); neutralImg = hit; $("hint").hidden = true; $("out").hidden = false;
@@ -1357,23 +1403,28 @@ function encodeJpeg(img, o) {
 // 6048 x 4032 shown); the MakerNote's CropArea says which part, in the stored (unrotated) frame. NX Studio already
 // renders that frame; the built-in engine decodes everything, so cut the same rectangle out, turned with the photo.
 // Anything that doesn't fit is left as it is rather than guessed.
-function cameraFrame(img, meta) {
-  const c = meta && meta.crop, o = meta && meta.orientation || 1; if (!c) return img;
+function frameRect(w, h, meta) {  // where the camera's frame sits in an upright w x h picture; null = all of it
+  const c = meta && meta.crop, o = meta && meta.orientation || 1; if (!c) return null;
   const turn = o >= 5, tw = turn ? c.height : c.width, th = turn ? c.width : c.height;
-  if (img.w === tw && img.h === th) return img;
-  const FW = turn ? img.h : img.w, FH = turn ? img.w : img.h;
+  if (w === tw && h === th) return null;
+  const FW = turn ? h : w, FH = turn ? w : h;
   if (c.left + c.width <= FW && c.top + c.height <= FH) {
     let l = c.left, t = c.top;  // the rectangle in the upright picture
     if (o === 3) { l = FW - c.left - c.width; t = FH - c.top - c.height; }
     else if (o === 6) { l = FH - c.top - c.height; t = c.left; }
     else if (o === 8) { l = c.top; t = FW - c.left - c.width; }
-    else if (o !== 1) return img;  // mirrored orientations: never seen from a Nikon; leave the image whole
-    const out = new Uint8ClampedArray(tw * th * 4);
-    for (let y = 0; y < th; y++) out.set(img.data.subarray(((t + y) * img.w + l) * 4, ((t + y) * img.w + l + tw) * 4), y * tw * 4);
-    return Object.assign({}, img, {w: tw, h: th, data: out});
+    else if (o !== 1) return null;  // mirrored orientations: never seen from a Nikon; leave the image whole
+    return {l, t, w: tw, h: th};
   }
-  return img;
+  return null;
 }
+function cutOut(img, r) {  // the rectangle r of img, as a new image
+  if (!r || (r.w === img.w && r.h === img.h)) return img;
+  const out = new Uint8ClampedArray(r.w * r.h * 4);
+  for (let y = 0; y < r.h; y++) out.set(img.data.subarray(((r.t + y) * img.w + r.l) * 4, ((r.t + y) * img.w + r.l + r.w) * 4), y * r.w * 4);
+  return Object.assign({}, img, {w: r.w, h: r.h, data: out});
+}
+const cameraFrame = (img, meta) => cutOut(img, frameRect(img.w, img.h, meta));
 async function nefHead() {  // the start of the open photo's NEF (its EXIF)
   const it = COL.cur;
   if (it && it.file) return new Uint8Array(await it.file.slice(0, 1 << 20).arrayBuffer());
@@ -1383,16 +1434,18 @@ async function nefHead() {  // the start of the open photo's NEF (its EXIF)
 $("jpgBtn").onclick = async () => {
   if (!nef || !st) return status("Open a profile and a photo first, then Export JPEG.", true);
   const btn = $("jpgBtn"), look = (st.name || "").trim() || "NP3 look", s = clone(st), photo = (COL.cur && COL.cur.name) || nef.split(/[\\/]/).pop();
+  const crop = CROP.on, pos = cropPos();
   btn.disabled = true; window.exporting = true; const t0 = Date.now();
   try {
     status(builtin() ? "Exporting: preparing the full-resolution photo…" : "Exporting: NX Studio is rendering the full-resolution photo…");
     const [full, head, icc] = await Promise.all([renderFull(s), nefHead().catch(() => null), fetch("srgb.icc").then(r => r.arrayBuffer()).then(b => new Uint8Array(b)).catch(() => null)]);
-    const img = cameraFrame(full, head && NEFMETA.parse(head));  // the camera's own frame, e.g. 6048 x 4032 on the Zf
+    const frame = cameraFrame(full, head && NEFMETA.parse(head));  // the camera's own frame, e.g. 6048 x 4032 on the Zf
+    const img = crop ? cutOut(frame, cropIn(frame.w, frame.h, pos)) : frame;
     status(`Exporting: writing the JPEG (${img.w} × ${img.h})…`);
     const exif = JPEGENC.exifFor(head, {look, software: "NP3 Editor " + cfg.version, w: img.w, h: img.h, note: NOTE});
     const jpeg = await encodeJpeg(img, {quality: 92, exif, icc});
     if (window.__keepExport) window.lastJpeg = jpeg;  // tests only
-    const name = JPEGENC.fileName(photo, look), secs = ((Date.now() - t0) / 1000).toFixed(1);
+    const name = JPEGENC.fileName(photo, look + (crop ? " 65x24" : "")), secs = ((Date.now() - t0) / 1000).toFixed(1);
     const detail = builtin() && detailOnly() ? " Sharpening, mid-range and clarity aren't applied by the built-in engine." : "";
     if (typeof NP3_LOCAL !== "undefined" || cfg.web) {  // iPad / browser: download it
       const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([jpeg], {type: "image/jpeg"})); a.download = name;

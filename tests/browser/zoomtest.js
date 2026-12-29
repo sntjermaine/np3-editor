@@ -45,6 +45,8 @@ const { chromium } = require("playwright-core");
   await page.click("#splitBtn"); await page.waitForTimeout(200);
   await page.click("#cmpBtn"); await badge("Before: file as opened"); console.log("Before (click):", await page.evaluate(() => holdMode), "| button:", await page.textContent("#cmpBtn"));
   await page.click("#cmpBtn"); await fine("200%"); console.log("click again -> after:", await page.evaluate(() => holdMode), "| button:", await page.textContent("#cmpBtn"));
+  await page.waitForTimeout(400); await page.evaluate(() => quickRender()); await page.waitForTimeout(100);
+  console.log("preview repainted while zoomed: badge still describes the zoomed view:", await page.evaluate(() => /200%/.test(document.getElementById("badge").textContent)));
   await page.screenshot({ path: out });
   await click("fit"); await page.waitForTimeout(300);
   console.log("Fit: canvas back to the preview size:", await page.evaluate(() => { const o = document.getElementById("out"); return !Z.on && o.width === cur.width && o.height === cur.height; }));
