@@ -4,7 +4,7 @@ Run from source:  python app.py   (app window; add --browser to use the web brow
 Built app:        "NP3 Editor.exe"
 Only listens on this computer (127.0.0.1). Saves new files; never overwrites anything.
 """
-import base64, hashlib, io, json, os, subprocess, sys, tempfile, threading, time, webbrowser
+import base64, hashlib, io, json, os, shutil, subprocess, sys, tempfile, threading, time, webbrowser
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 from xml.sax.saxutils import escape
@@ -239,6 +239,63 @@ def check_update():
     return res
 
 
+NOT_NEF = "NP3 Editor opens Nikon RAW files (.NEF)."
+IMPORTS = os.path.join(WORK, "imports")  # copies of photos added by drag-and-drop (the originals are only read)
+
+
+def is_nef(head):
+    return head[:4] in (b"II*\0", b"MM\0*") and b"NIKON" in head[:65536]
+
+
+def nef_thumb(path, size):
+    """Small JPEG from the camera's embedded preview (thumbnails only: it carries the camera's own look)."""
+    key = ("thumb", path, os.path.getmtime(path), size)
+    if key in CACHE:
+        return CACHE[key]
+    with open(path, "rb") as f:
+        head = f.read(1 << 20)
+    if not is_nef(head):
+        raise ValueError(NOT_NEF)
+    import nefmeta
+    pv = nefmeta.previews(head)
+    pick = next((j for j in pv["jpegs"] if j[1] >= 60000), pv["jpegs"][-1] if pv["jpegs"] else None)
+    if not pick:
+        raise ValueError("This NEF has no preview image to show as a thumbnail.")
+    with open(path, "rb") as f:
+        f.seek(pick[0]); data = f.read(pick[1])
+    im = Image.open(io.BytesIO(data)); im.draft("RGB", (size * 2, size * 2)); im = im.convert("RGB")
+    im.thumbnail((size, size), Image.LANCZOS)
+    rot = {3: Image.ROTATE_180, 6: Image.ROTATE_270, 8: Image.ROTATE_90}.get(pv["orientation"])
+    if rot is not None:
+        im = im.transpose(rot)
+    buf = io.BytesIO(); im.save(buf, "JPEG", quality=85)
+    if len(CACHE) > 300:
+        CACHE.pop(next(iter(CACHE)))
+    CACHE[key] = buf.getvalue()
+    return CACHE[key]
+
+
+def import_copy(key, name, data):
+    """A dropped photo arrives as bytes: keep a working copy (the last 10) so NX Studio can render it."""
+    if not is_nef(data[:65536]):
+        raise ValueError(NOT_NEF)
+    key = "".join(c for c in key if c.isalnum())[:40] or hashlib.sha1(data[:1 << 20]).hexdigest()[:16]
+    d = os.path.join(IMPORTS, key); os.makedirs(d, exist_ok=True)
+    p = os.path.join(d, os.path.basename(name) or "photo.NEF")
+    with open(p, "wb") as f:
+        f.write(data)
+    olds = sorted((os.path.join(IMPORTS, k) for k in os.listdir(IMPORTS)), key=os.path.getmtime)
+    for o in olds[:-10]:
+        shutil.rmtree(o, ignore_errors=True)
+    return p
+
+
+def imported(key):
+    d = os.path.join(IMPORTS, "".join(c for c in key if c.isalnum())[:40])
+    fs = os.listdir(d) if os.path.isdir(d) else []
+    return os.path.join(d, fs[0]) if fs else None
+
+
 def unique_dir(path):
     if not os.path.exists(path):
         return path
@@ -276,7 +333,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if u.path == "/":
                 return self.send(200, open(os.path.join(RES, "index.html"), "rb").read(), "text/html; charset=utf-8")
-            if u.path in ("/emu.js", "/emu_params.json", "/emu_nn.json", "/lookref.js", "/lookref-worker.js", "/lookref_model.json"):
+            if u.path in ("/emu.js", "/emu_params.json", "/emu_nn.json", "/lookref.js", "/lookref-worker.js", "/lookref_model.json", "/nefmeta.js"):
                 p = os.path.join(RES, u.path[1:])
                 if not os.path.exists(p):
                     return self.send(404, {"error": "missing " + u.path[1:]})
@@ -303,13 +360,23 @@ class Handler(BaseHTTPRequestHandler):
                 b = F.build(open(TEMPLATE, "rb").read(), F.BLANK)
                 st, info = F.parse(b)
                 return self.send(200, {"b64": base64.b64encode(b).decode(), "state": st, "info": info, "file": "template.NP3"})
+            if u.path == "/api/thumb":
+                p = q.get("path", [""])[0]
+                if not os.path.isfile(p):
+                    return self.send(404, {"error": "That photo isn't there any more (moved or renamed?)."})
+                try:
+                    return self.send(200, nef_thumb(p, int(q.get("size", ["240"])[0])), "image/jpeg")
+                except ValueError as e:
+                    return self.send(415, {"error": str(e)})
+            if u.path == "/api/imported":
+                return self.send(200, {"path": imported(q.get("key", [""])[0])})
             if u.path == "/api/nefs":
                 d = q.get("dir", [""])[0].strip().strip('"')
                 if not os.path.isdir(d):
                     return self.send(400, {"error": "That folder doesn't exist."})
                 files = sorted(f for f in os.listdir(d) if f.lower().endswith(".nef"))
                 store_settings(nef_dir=d)
-                return self.send(200, {"dir": d, "files": files})
+                return self.send(200, {"dir": d, "files": files, "paths": [os.path.join(d, f) for f in files]})
         except Exception as e:
             return self.send(500, {"error": str(e)})
         self.send(404, {"error": "not found"})
@@ -317,6 +384,12 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         u = urlparse(self.path)
         try:
+            if u.path == "/api/import":  # body is the photo's bytes
+                q = parse_qs(u.query); n = int(self.headers.get("Content-Length") or 0)
+                try:
+                    return self.send(200, {"path": import_copy(q.get("key", [""])[0], q.get("name", ["photo.NEF"])[0], self.rfile.read(n))})
+                except ValueError as e:
+                    return self.send(415, {"error": str(e)})
             j = self.body()
             if u.path == "/api/parse":
                 b = base64.b64decode(j["b64"])
@@ -382,6 +455,24 @@ class Handler(BaseHTTPRequestHandler):
         self.send(404, {"error": "not found"})
 
 
+class Dialogs:
+    """Windows file pickers for the page (window.pywebview.api): real paths, so photos are never copied."""
+    def _dlg(self, kind, **kw):
+        import webview
+        FD = getattr(webview, "FileDialog", None)
+        t = getattr(FD, kind) if FD else getattr(webview, kind + "_DIALOG")
+        r = webview.windows[0].create_file_dialog(t, **kw)
+        return list(r) if r else []
+
+    def pick_photos(self):
+        s = load_settings()
+        return self._dlg("OPEN", allow_multiple=True, directory=s.get("nef_dir") or "", file_types=("Nikon RAW files (*.nef;*.NEF)", "All files (*.*)"))
+
+    def pick_folder(self):
+        s = load_settings(); r = self._dlg("FOLDER", directory=s.get("nef_dir") or "")
+        return r[0] if r else ""
+
+
 def main():
     try:
         srv = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
@@ -400,7 +491,7 @@ def main():
                 webview.settings["ALLOW_DOWNLOADS"] = True
             except Exception:
                 pass
-            webview.create_window(f"NP3 Editor {VERSION}", url, width=1500, height=950, min_size=(1000, 650), background_color="#141414")
+            webview.create_window(f"NP3 Editor {VERSION}", url, width=1500, height=950, min_size=(1000, 650), background_color="#141414", js_api=Dialogs())
             webview.start()
             return
         except Exception as e:

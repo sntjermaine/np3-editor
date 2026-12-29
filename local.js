@@ -111,6 +111,8 @@ const NP3_LOCAL = (() => {
     }
     fail("not available in the web version");
   }
-  function addPhoto(file) { photos.set(file.name, file); return file.name; }
-  return {api, addPhoto, VERSION};
+  let nextId = 0;
+  function addPhoto(file) { const id = `${++nextId}:${file.name}`; photos.set(id, file); return id; }
+  function dropPhoto(id) { photos.delete(id); }
+  return {api, addPhoto, dropPhoto, VERSION};
 })();

@@ -93,6 +93,7 @@ function compare(a, b) {  // same text, numbers within tolerance
     ["web-reference-style", "reftest.js", [url, cfg.nef, cfg.refStyle, shot("ref_style.png")]],
     ["web-reference-scene", "reftest.js", [url, cfg.sceneNef, cfg.sceneRef, shot("ref_scene.png")]],
     ["web-reference-pairs", "pairtest.js", [url, cfg.sceneNef, cfg.sceneRef, cfg.sceneNef2, cfg.sceneRef2, shot("pairs.png")]],
+    ["web-collection", "collecttest.js", [url, cfg.nef, cfg.nef2, cfg.notNef, "Built-in", shot("collection.png")]],
     ["web-decode", "decodetest.js", [url, path.join(OUT, "shots"), ...(cfg.decode || [cfg.nef])]],
   ];
   for (const [name, s, a] of W) if (want(name)) {
@@ -114,7 +115,10 @@ function compare(a, b) {  // same text, numbers within tolerance
   for (const [name, engine, exact] of [["desktop-builtin", "builtin", "0"], ["desktop-nx", "nx", "1"]]) if (want(name)) {
     if (!cfg.np3 || !cfg.nefDir || !cfg.nefName) { console.log(`skipped            ${name} (set np3, nefDir, nefName in local.json)`); continue; }
     const d = await desktop(engine);
-    try { record(name, await run("desktest.js", [d.url, cfg.np3, cfg.nefDir, cfg.nefName, exact])); } finally { d.p.kill(); }
+    try {
+      record(name, await run("desktest.js", [d.url, cfg.np3, cfg.nefDir, cfg.nefName, exact]));
+      if (cfg.nef2 && cfg.notNef) record(name + "-collection", await run("collecttest.js", [d.url, cfg.nef, cfg.nef2, cfg.notNef, exact === "1" ? "Exact" : "Built-in", shot(name + "_collection.png")]));
+    } finally { d.p.kill(); }
     fs.rmSync(d.data, {recursive: true, force: true});
   }
 

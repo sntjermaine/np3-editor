@@ -27,7 +27,10 @@ Don't download the code files above (the green **Code** button); those are the s
 
 1. Run **NP3 Editor.exe**.
 2. **Open NP3…**, or **New** to start from a blank Flexible Color profile.
-3. Paste a folder of NEF files into **Photo folder** and pick a photo. The first render of each photo takes a few seconds.
+3. Add photos: **Add photos…**, **Open folder…**, or drag NEF files onto the window. They line up in the strip under
+   the photo; click one to edit with it (your sliders stay as they are). Removing a photo or **Clear all** only takes
+   it off the list: original files are only ever read, never changed, moved or deleted. The first render of each
+   photo takes a few seconds.
 4. Move sliders. The orange badge means an instant estimate. The green badge means the exact render from Nikon's engine.
    Hold **before** to compare with the file as you opened it, or **no look** for a blank Flexible Color.
    With NX Studio installed, the **Engine** button switches between NX Studio and the built-in engine.
@@ -40,7 +43,7 @@ Don't download the code files above (the green **Code** button); those are the s
 The same editor also runs as a web app, entirely on your device: no computer, no NX Studio, and photos are never uploaded.
 Open the project's GitHub Pages address in Safari, then Share > **Add to Home Screen**. After the first visit it works offline.
 
-1. **Open NP3…** or **New**, then **Choose photo (NEF)…** from the Files app.
+1. **Open NP3…** or **New**, then **Add photos…** from the Files app (one or several).
 2. Edit. Previews come from the built-in engine (approximate; see below).
 3. **Save NP3** downloads `PICCONnn.NP3` to Files. Copy it to the SD card into `NIKON/CUSTOMPC/` (a USB-C card reader works).
 

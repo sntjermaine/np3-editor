@@ -1,6 +1,8 @@
 {
   "_": "Copy to local.json and point at your own files. local.json is never committed. Tests use Microsoft Edge (headless).",
   "nef": "C:\\path\\to\\a photo.NEF",
+  "nef2": "C:\\path\\to\\another photo.NEF",
+  "notNef": "C:\\path\\to\\any JPEG (checks that other files are turned away)",
   "np3": "C:\\path\\to\\a profile.NP3",
   "nefDir": "C:\\path\\to\\the folder of that photo",
   "nefName": "a photo.NEF",

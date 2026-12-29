@@ -27,6 +27,29 @@ const NEFMETA = (() => {
     } catch (e) { out.error = String(e); }
     return out;
   }
-  return {parse};
+  // Where the camera's embedded JPEG previews are (for thumbnails only: they carry the camera's own look, so the editor
+  // never shows them as the photo). Needs the first ~1 MB. Returns {jpegs: [{offset, length}] smallest first, orientation}.
+  function previews(buf) {
+    const u8 = buf instanceof Uint8Array ? buf : new Uint8Array(buf), dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength), out = {jpegs: [], orientation: 1};
+    try {
+      const le = dv.getUint16(0) === 0x4949, u16 = o => dv.getUint16(o, le), u32 = o => dv.getUint32(o, le);
+      const ifd = o => { const m = new Map(); for (let i = 0, n = u16(o); i < n; i++) { const p = o + 2 + i * 12; m.set(u16(p), {type: u16(p + 2), count: u32(p + 4), val: p + 8}); } return m; };
+      const num = (d, t) => { const e = d.get(t); return e ? (e.type === 3 ? u16(e.val) : u32(e.val)) : undefined; };
+      const jpeg = d => { const o = num(d, 0x201), n = num(d, 0x202); if (o && n) out.jpegs.push({offset: o, length: n}); };
+      const d0 = ifd(u32(4)); out.orientation = num(d0, 0x112) || 1; jpeg(d0);
+      const sub = d0.get(0x14A);
+      if (sub) for (let k = 0; k < sub.count; k++) jpeg(ifd(sub.count === 1 ? u32(sub.val) : u32(u32(sub.val) + 4 * k)));
+      out.jpegs.sort((a, b) => a.length - b.length);
+    } catch (e) { out.error = String(e); }
+    return out;
+  }
+  // Is this a Nikon RAW file? (TIFF header and "NIKON" as the camera maker, in the first 64 KB)
+  function isNef(buf) {
+    const u8 = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+    if (u8.length < 16 || !((u8[0] === 0x49 && u8[1] === 0x49 && u8[2] === 42 && u8[3] === 0) || (u8[0] === 0x4D && u8[1] === 0x4D && u8[2] === 0 && u8[3] === 42))) return false;
+    const n = Math.min(u8.length, 65536); for (let i = 0; i < n - 5; i++) if (u8[i] === 0x4E && u8[i + 1] === 0x49 && u8[i + 2] === 0x4B && u8[i + 3] === 0x4F && u8[i + 4] === 0x4E) return true;
+    return false;
+  }
+  return {parse, previews, isNef};
 })();
 if (typeof module !== "undefined") module.exports = NEFMETA;

@@ -39,12 +39,26 @@ canvas { display:block; }
 #wheel { border-radius:50%; cursor:crosshair; }
 #curve { background:#181818; border:1px solid #333; cursor:crosshair; touch-action:none; }
 .btns { display:flex; gap:6px; margin-top:6px; flex-wrap:wrap; }
-#main { display:flex; flex-direction:column; min-width:0; }
+#main { display:flex; flex-direction:column; min-width:0; min-height:0; }
 #bar { display:flex; gap:8px; align-items:center; padding:8px 12px; border-bottom:1px solid var(--line); flex-wrap:wrap; }
 #bar input[type=text] { width:340px; }
 #bar select { max-width:220px; }
-#view { flex:1; display:flex; align-items:center; justify-content:center; overflow:hidden; position:relative; background:#0e0e0e; }
+#view { flex:1; min-height:0; display:flex; align-items:center; justify-content:center; overflow:hidden; position:relative; background:#0e0e0e; }
 #view canvas { max-width:100%; max-height:100%; }
+#view.drop::after { content:"Drop NEF files to add them"; position:absolute; inset:10px; border:3px dashed var(--accent); border-radius:8px; display:flex;
+  align-items:center; justify-content:center; font-size:20px; color:var(--accent); background:rgba(0,0,0,.6); pointer-events:none; z-index:20; }
+#strip { display:flex; gap:10px; align-items:center; border-top:1px solid var(--line); padding:6px 10px; background:var(--panel); }
+#stripItems { flex:1; display:flex; gap:6px; overflow-x:auto; min-width:0; padding-bottom:2px; }
+.th { position:relative; flex:0 0 auto; width:112px; border:2px solid transparent; border-radius:5px; background:#222; cursor:pointer; overflow:hidden; }
+.th.on { border-color:var(--accent); }
+.th img, .th .ph { width:112px; height:72px; object-fit:cover; display:block; background:#2a2a2a; }
+.th span { font-size:10px; display:block; padding:1px 5px 2px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; color:var(--dim); }
+.th.on span { color:var(--text); }
+.th .x { position:absolute; top:3px; right:3px; width:22px; height:22px; padding:0; border-radius:11px; line-height:18px; font-size:14px; background:rgba(0,0,0,.7); opacity:0; }
+.th:hover .x, .th.on .x { opacity:1; }
+@media (hover:none) { .th .x { opacity:1; } }
+.th.bad { outline:1px solid var(--bad); }
+#stripSide { width:210px; display:flex; flex-direction:column; align-items:flex-start; gap:4px; font-size:11px; color:var(--dim); }
 #badge { position:absolute; left:12px; top:10px; background:#000a; padding:4px 9px; border-radius:12px; font-size:12px; }
 #badge.exact { color:#8fd18f; } #badge.quick { color:var(--accent); } #badge.busy { color:#9ab4ff; }
 #hint { color:var(--dim); text-align:center; max-width:460px; line-height:1.6; }
@@ -157,9 +171,9 @@ input[type=color] { width:32px; height:24px; padding:0; border:1px solid #555; b
   </div>
   <div id="main">
     <div id="bar">
-      <span class="small">Photo folder</span><input type="text" id="nefDir" placeholder="paste a folder with NEF files, then Enter">
-      <select id="nefList"><option value="">— pick a NEF —</option></select>
-      <button id="photoBtn" hidden>Choose photo (NEF)…</button><input type="file" id="photoFile" accept=".nef,.NEF" hidden>
+      <button id="addBtn" title="Add Nikon RAW files (.NEF) to the strip below. You can also drag them onto the photo area">Add photos…</button><input type="file" id="photoFile" accept=".nef,.NEF" multiple hidden>
+      <button id="folderBtn" hidden title="Add every NEF in a folder">Open folder…</button>
+      <input type="text" id="nefDir" hidden placeholder="paste a folder with NEF files, then Enter">
       <span class="grow"></span>
       <button id="splitBtn" title="Wipe: drag across the photo to compare">Split view</button>
       <select id="splitMode" title="what the left side shows"><option value="neutral">vs no look</option><option value="original">vs as opened</option></select>
@@ -169,16 +183,22 @@ input[type=color] { width:32px; height:24px; padding:0; border:1px solid #555; b
       <button id="engineBtn" hidden title="Switch between NX Studio previews and the built-in engine">Engine</button>
     </div>
     <div id="view">
-      <div id="hint">Open an NP3 (or start blank), then paste a folder of NEFs above and pick one.<br>
+      <div id="hint">Open an NP3 (or start blank), then add photos: <b>Add photos…</b>, <b>Open folder…</b>, or drag NEF files here.<br>
       While you drag, the preview is an instant estimate. When you stop, Nikon's own engine renders the exact result
       (badge turns green). Exact renders match the camera's JPEG to well under a visible difference.</div>
       <canvas id="out" hidden></canvas>
       <div id="pickMark" hidden></div>
       <div id="badge" hidden></div>
     </div>
+    <div id="strip" hidden>
+      <div id="stripItems"></div>
+      <div id="stripSide"><span id="stripCount"></span><button id="clearAll" title="Take every photo off this list">Clear all</button>
+        <span class="small">Removing only takes photos off this list. Your original files are never changed or deleted.</span></div>
+    </div>
     <div id="status"></div>
   </div>
 </div>
+<script src="nefmeta.js"></script>
 <script src="emu.js"></script>
 <script src="lookref.js"></script>
 <script>
@@ -886,26 +906,140 @@ for (const [id, mode] of [["cmpBtn", "original"], ["neutralBtn", "neutral"]]) {
 }
 $("exactBtn").onclick = () => { $("exactBtn").classList.toggle("on"); if ($("exactBtn").classList.contains("on")) refresh(true); };
 
-async function pickNef(path) {
+async function pickNef(path, it) {
   nef = path; exact = null; matchClear(); splitCache.clear(); if (!path) return;
+  const dk = (builtin() ? "b|" : "n|") + path + "|" + (it ? it.id : ""), hit = COL.decoded.get(dk);
+  if (hit) {  // decoded a moment ago: show it straight away
+    COL.decoded.delete(dk); COL.decoded.set(dk, hit); neutralImg = hit; $("hint").hidden = true; $("out").hidden = false;
+    if (st) refresh(true); else { const c = document.createElement("canvas"); c.width = hit.width; c.height = hit.height; c.getContext("2d").putImageData(hit, 0, 0); await showImage(await new Promise(r => c.toBlob(r)), "exact", "No look — open or start a profile"); }
+    return;
+  }
   $("hint").hidden = true; $("out").hidden = false; badge("busy", builtin() ? "Decoding this photo…" : "Preparing this photo (one-time Nikon render)…");
   try {
     const r = await api("/api/render", {b64: baseB64 || tplB64, state: {}, nef, mode: "base", width: 1400}, true);
     const blob = await r.blob(), bmp = await createImageBitmap(blob);
     const c = new OffscreenCanvas(bmp.width, bmp.height), x = c.getContext("2d"); x.drawImage(bmp, 0, 0);
+    if (nef !== path) return;  // another photo was picked meanwhile
     neutralImg = x.getImageData(0, 0, bmp.width, bmp.height);
+    COL.decoded.set(dk, neutralImg); while (COL.decoded.size > 3) COL.decoded.delete(COL.decoded.keys().next().value);  // keep only the last 3
     if (st) refresh(true); else { await showImage(blob, "exact", "No look — open or start a profile"); }
   } catch (err) { status(err.message, true); badge("quick", "Couldn't render this file"); }
 }
-async function listNefs(dir) {
+// ---------- photo collection (filmstrip) ----------
+// Each photo is a path on this PC (folder / file dialog) or a File (picker, drag-and-drop, iPad). Only the open photo is
+// decoded; the last few decoded photos are kept so switching back is instant. Originals are only ever read.
+const NOT_NEF = "NP3 Editor opens Nikon RAW files (.NEF).";
+const COL = {items: [], cur: null, seq: 0, decoded: new Map(), thumbQ: [], thumbBusy: 0};
+const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
+async function addFiles(files) {
+  const add = [], bad = [];
+  for (const f of files) {
+    let ok = /\.nef$/i.test(f.name);
+    if (ok) try { ok = NEFMETA.isNef(new Uint8Array(await f.slice(0, 65536).arrayBuffer())); } catch { ok = false; }
+    if (!ok) { bad.push(f.name); continue; }
+    if (COL.items.some(it => it.file && it.file.name === f.name && it.file.size === f.size && it.file.lastModified === f.lastModified)) continue;
+    add.push({id: ++COL.seq, name: f.name, file: f, key: Date.now().toString(36) + Math.random().toString(36).slice(2, 8)});
+  }
+  addItems(add, bad);
+}
+function addPaths(paths) {
+  const add = [], bad = [];
+  for (const p of paths) {
+    const name = p.split(/[\\/]/).pop();
+    if (!/\.nef$/i.test(name)) { bad.push(name); continue; }
+    if (!COL.items.some(it => it.path === p)) add.push({id: ++COL.seq, name, path: p});
+  }
+  addItems(add, bad);
+}
+function addItems(add, bad) {
+  COL.items.push(...add); renderStrip(); add.forEach(it => { COL.thumbQ.push(it); }); pumpThumbs();
+  if (bad.length) status(`${NOT_NEF} Skipped ${bad.slice(0, 3).join(", ")}${bad.length > 3 ? ` and ${bad.length - 3} more` : ""}.`, true);
+  else if (add.length) status(`Added ${plural(add.length, "photo")}.`);
+  if (add.length) openItem(add[0]);  // newly added photos open straight away (your edits stay)
+}
+function renderStrip() {
+  const box = $("stripItems"); box.textContent = "";
+  for (const it of COL.items) {
+    const d = document.createElement("div"); d.className = "th" + (it === COL.cur ? " on" : "") + (it.err ? " bad" : ""); d.title = it.err || it.path || it.name;
+    d.innerHTML = it.thumb ? `<img alt="">` : `<div class="ph"></div>`; if (it.thumb) d.firstChild.src = it.thumb;
+    const nm = document.createElement("span"); nm.textContent = it.name; d.append(nm);
+    const x = document.createElement("button"); x.className = "x"; x.textContent = "×"; x.title = "Remove from this list (the file itself isn't touched)";
+    x.onclick = e => { e.stopPropagation(); removeItem(it); }; d.append(x);
+    d.onclick = () => it !== COL.cur && openItem(it); box.append(d);
+  }
+  $("strip").hidden = !COL.items.length; $("stripCount").textContent = plural(COL.items.length, "photo");
+  const on = box.querySelector(".th.on"); if (on) on.scrollIntoView({block: "nearest", inline: "nearest"});
+}
+async function pumpThumbs() {
+  while (COL.thumbBusy < 2 && COL.thumbQ.length) {
+    const it = COL.thumbQ.shift(); if (!COL.items.includes(it)) continue; COL.thumbBusy++;
+    makeThumb(it).then(u => { it.thumb = u; }, e => { it.err = it.err || "No thumbnail: " + e.message; })
+      .finally(() => { COL.thumbBusy--; renderStrip(); pumpThumbs(); });
+  }
+}
+async function makeThumb(it) {  // the camera's embedded preview, for the strip only
+  if (it.path) return URL.createObjectURL(await (await api("/api/thumb?path=" + encodeURIComponent(it.path) + "&size=240", undefined, true)).blob());
+  const pv = NEFMETA.previews(await it.file.slice(0, 1 << 20).arrayBuffer());
+  const j = pv.jpegs.find(j => j.length >= 60000) || pv.jpegs[pv.jpegs.length - 1]; if (!j) throw new Error("no preview in this file");
+  const bmp = await createImageBitmap(it.file.slice(j.offset, j.offset + j.length, "image/jpeg"));
+  const rot = {3: 180, 6: 90, 8: 270}[pv.orientation] || 0, k = 240 / Math.max(bmp.width, bmp.height), w = Math.round(bmp.width * k), h = Math.round(bmp.height * k);
+  const c = document.createElement("canvas"); [c.width, c.height] = rot % 180 ? [h, w] : [w, h];
+  const x = c.getContext("2d"); x.translate(c.width / 2, c.height / 2); x.rotate(rot * Math.PI / 180); x.drawImage(bmp, -w / 2, -h / 2, w, h); bmp.close && bmp.close();
+  return URL.createObjectURL(await new Promise(r => c.toBlob(r, "image/jpeg", .85)));
+}
+async function nefFor(it) {  // what /api/render needs: a path (PC) or the photo's id (iPad)
+  if (it.path) return it.path;
+  if (typeof NP3_LOCAL !== "undefined") return it.nef || (it.nef = NP3_LOCAL.addPhoto(it.file));
+  const had = await api("/api/imported?key=" + it.key); if (had.path) return had.path;  // dropped on the PC: the app keeps a working copy
+  badge("busy", "Copying this photo into the editor…");
+  const r = await fetch("/api/import?key=" + it.key + "&name=" + encodeURIComponent(it.name), {method: "POST", body: it.file});
+  const j = await r.json(); if (!r.ok) throw new Error(j.error); return j.path;
+}
+async function openItem(it) {
+  COL.cur = it; renderStrip();
+  try { await pickNef(await nefFor(it), it); }
+  catch (e) { it.err = e.message; renderStrip(); status(`Couldn't open ${it.name}: ${e.message}`, true); badge("quick", "Couldn't open this photo"); }
+}
+function removeItem(it) {
+  const i = COL.items.indexOf(it); if (i < 0) return;
+  COL.items.splice(i, 1); if (it.thumb) URL.revokeObjectURL(it.thumb); if (it.nef && typeof NP3_LOCAL !== "undefined") NP3_LOCAL.dropPhoto(it.nef); for (const k of [...COL.decoded.keys()]) if (k.endsWith("|" + it.id)) COL.decoded.delete(k);
+  if (it === COL.cur) { COL.cur = null; const nx = COL.items[i] || COL.items[i - 1]; if (nx) openItem(nx); else closePhoto(); }
+  renderStrip(); status(`Took ${it.name} off the list. The file itself wasn't touched.`);
+}
+function clearAll() {
+  if (!COL.items.length) return;
+  const n = COL.items.length; COL.items.forEach(it => { if (it.thumb) URL.revokeObjectURL(it.thumb); if (it.nef && typeof NP3_LOCAL !== "undefined") NP3_LOCAL.dropPhoto(it.nef); }); COL.items = []; COL.thumbQ = []; COL.decoded.clear(); COL.cur = null;
+  closePhoto(); renderStrip(); status(`Cleared ${plural(n, "photo")} from the list. Your original files weren't touched.`);
+}
+function closePhoto() { nef = ""; neutralImg = null; exact = null; matchClear(); splitCache.clear(); $("out").hidden = true; $("badge").hidden = true; $("hint").hidden = false; }
+$("addBtn").onclick = async () => {
+  if (window.pywebview && pywebview.api && pywebview.api.pick_photos) { const ps = await pywebview.api.pick_photos(); if (ps && ps.length) addPaths(ps); return; }
+  $("photoFile").click();
+};
+$("photoFile").onchange = e => { const fs = [...e.target.files]; e.target.value = ""; if (fs.length) addFiles(fs); };
+$("folderBtn").onclick = async () => {
+  if (window.pywebview && pywebview.api && pywebview.api.pick_folder) { const d = await pywebview.api.pick_folder(); if (d) openFolder(d); return; }
+  $("nefDir").hidden = false; $("nefDir").focus();
+};
+async function openFolder(dir) {
   try {
-    const r = await api("/api/nefs?dir=" + encodeURIComponent(dir)); const sel = $("nefList");
-    sel.length = 1; r.files.forEach(f => sel.add(new Option(f, r.dir.replace(/[\\/]$/, "") + "\\" + f)));
-    status(`${r.files.length} NEF files in that folder.`);
+    const r = await api("/api/nefs?dir=" + encodeURIComponent(dir)); $("nefDir").value = r.dir;
+    if (!r.files.length) return status("No NEF files in that folder. " + NOT_NEF, true);
+    addPaths(r.paths); status(`${plural(r.files.length, "NEF")} in ${r.dir}.`);
   } catch (err) { status(err.message, true); }
 }
-$("nefDir").addEventListener("keydown", e => { if (e.key === "Enter") listNefs($("nefDir").value); });
-$("nefList").onchange = () => pickNef($("nefList").value);
+$("nefDir").addEventListener("keydown", e => { if (e.key === "Enter") openFolder($("nefDir").value); });
+$("clearAll").onclick = clearAll;
+{ // drag and drop anywhere on the window
+  let depth = 0; const hasFiles = e => [...(e.dataTransfer && e.dataTransfer.types || [])].includes("Files");
+  addEventListener("dragenter", e => { if (!hasFiles(e) || $("refSec").contains(e.target)) return; depth++; $("view").classList.add("drop"); });
+  addEventListener("dragleave", e => { if (!hasFiles(e)) return; if (--depth <= 0) { depth = 0; $("view").classList.remove("drop"); } });
+  addEventListener("dragover", e => { if (hasFiles(e)) e.preventDefault(); });
+  addEventListener("drop", e => {
+    depth = 0; $("view").classList.remove("drop"); if (!hasFiles(e) || $("refSec").contains(e.target)) return; e.preventDefault();
+    const fs = [...e.dataTransfer.files]; if (fs.length) addFiles(fs);
+  });
+}
 
 // ---------- start ----------
 let cfg = {}, tplB64 = null;
@@ -916,10 +1050,7 @@ let cfg = {}, tplB64 = null;
     if (u && u.newer) { const e = $("update"); e.hidden = false; e.textContent = `Update available: ${u.latest} — click to download`; e.title = u.notes || ""; e.onclick = () => api("/api/open?url=" + encodeURIComponent(u.url)); }
   }).catch(() => {});
   if (cfg.web) {  // web / iPad build: pick photos from Files, save by download, no NX Studio (set up before slow loads)
-    $("nefDir").hidden = $("nefList").hidden = true; document.querySelector("#bar .small").hidden = true;
     $("saveBtn").hidden = true; $("dlBtn").textContent = "Save NP3"; $("dlBtn").classList.add("primary");
-    $("photoBtn").hidden = false; $("photoBtn").onclick = () => $("photoFile").click();
-    $("photoFile").onchange = e => { const f = e.target.files[0]; if (f) { pickNef(NP3_LOCAL.addPhoto(f)); status(f.name); } e.target.value = ""; };
     if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
   }
   const t = await api("/api/template"); tplB64 = t.b64; tplState = t.state;
@@ -936,7 +1067,7 @@ let cfg = {}, tplB64 = null;
   if (cfg.web) {
     $("hint").innerHTML = "Open an NP3 (or start blank), then choose a NEF photo.<br>Everything runs on this device; your photos aren't uploaded. Previews come from the built-in engine: close to Nikon's look, but approximate.";
   } else if (!cfg.saveprocess) status("NX Studio isn't installed: using the built-in engine (approximate previews). Editing and saving work fully.");
-  if (cfg.nef_dir) { $("nefDir").value = cfg.nef_dir; listNefs(cfg.nef_dir); }
+  if (!cfg.web) { $("folderBtn").hidden = false; if (cfg.nef_dir) $("nefDir").value = cfg.nef_dir; }
   syncAll();
 })();
 </script>
