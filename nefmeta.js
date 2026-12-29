@@ -1,5 +1,6 @@
 // Reads the few NEF settings the built-in engine needs (Nikon MakerNote + EXIF), from the first part of the file:
-// vignette control, Active D-Lighting, lens model. Same results as nefmeta.py. Works in browsers and Node.
+// vignette control, Active D-Lighting, lens model (same results as nefmeta.py), plus for export the camera's own crop
+// (MakerNote CropArea: the part of the sensor its JPEGs show) and the orientation. Works in browsers and Node.
 "use strict";
 const NEFMETA = (() => {
   const ADL = {0: "Off", 1: "Low", 3: "Normal", 5: "High", 7: "Extra High", 8: "Extra High 1", 9: "Extra High 2", 10: "Extra High 3", 11: "Extra High 4", 65535: "Auto"};
@@ -12,7 +13,9 @@ const NEFMETA = (() => {
       return {u16, u32, ifd: o => { const n = u16(o), e = []; for (let i = 0; i < n; i++) { const p = o + 2 + i * 12; e.push({tag: u16(p), type: u16(p + 2), count: u32(p + 4), val: p + 8}); } return e; }, first: u32(4)};
     };
     try {
-      const t = tiff(0), ifd0 = t.ifd(t.first), ex = ifd0.find(e => e.tag === 0x8769); if (!ex) return out;
+      const t = tiff(0), ifd0 = t.ifd(t.first), ex = ifd0.find(e => e.tag === 0x8769);
+      const or = ifd0.find(e => e.tag === 0x0112); out.orientation = or ? t.u16(or.val) : 1;
+      if (!ex) return out;
       const exif = t.ifd(t.u32(ex.val));
       const lm = exif.find(e => e.tag === 0xA434);
       if (lm) { const o = lm.count > 4 ? t.u32(lm.val) : lm.val; out.lens = String.fromCharCode(...u8.subarray(o, o + lm.count)).replace(/\0.*$/, "").trim(); }
@@ -22,6 +25,9 @@ const NEFMETA = (() => {
       const m = tiff(mo + 10), ents = m.ifd(m.first);
       const num = tag => { const e = ents.find(x => x.tag === tag); return e ? (e.type === 3 ? m.u16(e.val) : m.u32(e.val)) : undefined; };
       const a = num(0x0022), v = num(0x002A);
+      const ca = ents.find(x => x.tag === 0x0045);  // CropArea: left, top, width, height (4 shorts, stored at an offset)
+      if (ca && ca.type === 3 && ca.count === 4) { const o = m.u32(ca.val), c = [0, 2, 4, 6].map(k => m.u16(o + k));
+        if (c[2] > 0 && c[3] > 0) out.crop = {left: c[0], top: c[1], width: c[2], height: c[3]}; }
       if (a !== undefined) out.adl = ADL[a] || String(a);
       if (v !== undefined) out.vignette = VIG[v] || String(v);
     } catch (e) { out.error = String(e); }

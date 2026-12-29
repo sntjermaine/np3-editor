@@ -1,5 +1,6 @@
 """Reads the few NEF settings the built-in engine needs (Nikon MakerNote + EXIF): vignette control, Active D-Lighting,
-lens model. Same results as nefmeta.js (and as exifread)."""
+lens model; plus the camera's own crop (MakerNote CropArea) and the orientation. Same results as nefmeta.js (and as
+exifread)."""
 import struct
 
 ADL = {0: "Off", 1: "Low", 3: "Normal", 5: "High", 7: "Extra High", 8: "Extra High 1", 9: "Extra High 2", 10: "Extra High 3",
@@ -18,7 +19,9 @@ def parse(b):
         return u16, u32, ifd, u32(4)
     try:
         u16, u32, ifd, first = tiff(0)
-        ex = [x for x in ifd(first) if x[0] == 0x8769]
+        d0 = ifd(first)
+        orient = [x for x in d0 if x[0] == 0x0112]; out["orientation"] = u16(orient[0][3]) if orient else 1
+        ex = [x for x in d0 if x[0] == 0x8769]
         if not ex: return out
         exif = ifd(u32(ex[0][3]))
         for tag, typ, cnt, val in exif:
@@ -31,6 +34,10 @@ def parse(b):
         if b[mo:mo + 5] != b"Nikon": return out
         m16, m32, mifd, mfirst = tiff(mo + 10)
         ents = {t: (ty, v) for t, ty, c, v in mifd(mfirst)}
+        ca = [x for x in mifd(mfirst) if x[0] == 0x0045 and x[1] == 3 and x[2] == 4]  # CropArea: left, top, width, height
+        if ca:
+            c = [m16(m32(ca[0][3]) + k) for k in (0, 2, 4, 6)]
+            if c[2] > 0 and c[3] > 0: out["crop"] = {"left": c[0], "top": c[1], "width": c[2], "height": c[3]}
         num = lambda t: (m16(ents[t][1]) if ents[t][0] == 3 else m32(ents[t][1])) if t in ents else None
         a, v = num(0x0022), num(0x002A)
         if a is not None: out["adl"] = ADL.get(a, str(a))

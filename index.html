@@ -1353,6 +1353,27 @@ function encodeJpeg(img, o) {
   if (!jpgWorker) return new Promise(r => setTimeout(r, 20)).then(() => JPEGENC.encode(img.data, img.w, img.h, o));
   return new Promise((res, rej) => { const id = ++jpgSeq; jpgJobs.set(id, {res, rej}); const buf = img.data.buffer; jpgWorker.postMessage({id, rgba: buf, w: img.w, h: img.h, o}, [buf]); });
 }
+// The camera's own frame for export. A NEF holds a few more pixels than the camera's JPEGs show (Zf: 6064 x 4040 stored,
+// 6048 x 4032 shown); the MakerNote's CropArea says which part, in the stored (unrotated) frame. NX Studio already
+// renders that frame; the built-in engine decodes everything, so cut the same rectangle out, turned with the photo.
+// Anything that doesn't fit is left as it is rather than guessed.
+function cameraFrame(img, meta) {
+  const c = meta && meta.crop, o = meta && meta.orientation || 1; if (!c) return img;
+  const turn = o >= 5, tw = turn ? c.height : c.width, th = turn ? c.width : c.height;
+  if (img.w === tw && img.h === th) return img;
+  const FW = turn ? img.h : img.w, FH = turn ? img.w : img.h;
+  if (c.left + c.width <= FW && c.top + c.height <= FH) {
+    let l = c.left, t = c.top;  // the rectangle in the upright picture
+    if (o === 3) { l = FW - c.left - c.width; t = FH - c.top - c.height; }
+    else if (o === 6) { l = FH - c.top - c.height; t = c.left; }
+    else if (o === 8) { l = c.top; t = FW - c.left - c.width; }
+    else if (o !== 1) return img;  // mirrored orientations: never seen from a Nikon; leave the image whole
+    const out = new Uint8ClampedArray(tw * th * 4);
+    for (let y = 0; y < th; y++) out.set(img.data.subarray(((t + y) * img.w + l) * 4, ((t + y) * img.w + l + tw) * 4), y * tw * 4);
+    return Object.assign({}, img, {w: tw, h: th, data: out});
+  }
+  return img;
+}
 async function nefHead() {  // the start of the open photo's NEF (its EXIF)
   const it = COL.cur;
   if (it && it.file) return new Uint8Array(await it.file.slice(0, 1 << 20).arrayBuffer());
@@ -1365,9 +1386,9 @@ $("jpgBtn").onclick = async () => {
   btn.disabled = true; window.exporting = true; const t0 = Date.now();
   try {
     status(builtin() ? "Exporting: preparing the full-resolution photo…" : "Exporting: NX Studio is rendering the full-resolution photo…");
-    const img = await renderFull(s);
+    const [full, head, icc] = await Promise.all([renderFull(s), nefHead().catch(() => null), fetch("srgb.icc").then(r => r.arrayBuffer()).then(b => new Uint8Array(b)).catch(() => null)]);
+    const img = cameraFrame(full, head && NEFMETA.parse(head));  // the camera's own frame, e.g. 6048 x 4032 on the Zf
     status(`Exporting: writing the JPEG (${img.w} × ${img.h})…`);
-    const [head, icc] = await Promise.all([nefHead().catch(() => null), fetch("srgb.icc").then(r => r.arrayBuffer()).then(b => new Uint8Array(b)).catch(() => null)]);
     const exif = JPEGENC.exifFor(head, {look, software: "NP3 Editor " + cfg.version, w: img.w, h: img.h, note: NOTE});
     const jpeg = await encodeJpeg(img, {quality: 92, exif, icc});
     if (window.__keepExport) window.lastJpeg = jpeg;  // tests only

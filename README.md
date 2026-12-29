@@ -54,6 +54,7 @@ NEFs are decoded with [LibRaw-Wasm](https://github.com/ybouane/LibRaw-Wasm) (Lib
 
 | Group | Controls |
 |---|---|
+| Reset | Each slider gets a ↺ button once you move it: back to the value the profile opened with (Auto included). Double-clicking the slider or its name does the same |
 | Detail | Sharpening -3..9, Mid-range -5..5, Clarity -5..5 (quarter steps), each with Auto |
 | Saturation | -100..100 |
 | Color Blender | 8 colours, each with hue, chroma and brightness, -100..100 |
@@ -61,7 +62,7 @@ NEFs are decoded with [LibRaw-Wasm](https://github.com/ybouane/LibRaw-Wasm) (Lib
 | Tone curve | Up to 20 points. Drag a point; double-click to add or remove one |
 | Zoom | **Fit / 100% / 150% / 200%** above the photo, or double-click, Ctrl + mouse wheel, or pinch on iPad; drag (or scroll) to move around. Zoomed in, the photo is full resolution; with NX Studio the exact full-size render arrives when you stop |
 | Before | Click to switch between the profile as you opened it and your edits; hold to peek. The split view still wipes between them |
-| Export JPEG | Saves the photo with your look as a full-resolution JPEG (quality 92, sRGB profile, upright). Named like `DSC_1234_EMBER R02.jpg`; on Windows it goes to `Documents\NP3 Editor\JPEG` and never overwrites (adds `_2`, `_3`…), on iPad it downloads. Camera, lens, exposure and date are kept; GPS, serial numbers and the camera's own Picture Control are left out, and the applied look is recorded instead. With NX Studio it's NX's own render; with the built-in engine it's NP3 Editor's rendering (no sharpening/clarity) and may differ slightly from the camera's |
+| Export JPEG | Saves the photo with your look as a full-resolution JPEG (quality 92, sRGB profile, upright), framed like the camera's own JPEGs (6048 × 4032 on the Zf; 16:9 and other in-camera crops kept). Named like `DSC_1234_EMBER R02.jpg`; on Windows it goes to `Documents\NP3 Editor\JPEG` and never overwrites (adds `_2`, `_3`…), on iPad it downloads. Camera, lens, exposure and date are kept; GPS, serial numbers and the camera's own Picture Control are left out, and the applied look is recorded instead. With NX Studio it's NX's own render; with the built-in engine it's NP3 Editor's rendering (no sharpening/clarity) and may differ slightly from the camera's |
 | Look from a reference | Drop in any image (a film still, a photo you love, a Fuji JPEG) and Build look sets the curve, saturation, Color Blender and Color Grading toward its style, with a Strength slider. If the reference shows the same moment as your photo (a Fuji JPEG shot alongside, or this photo edited elsewhere) it's detected and matched pixel by pixel; Keep this pair adds more pairs to fit together |
 | Color match | Pick a colour in the photo (or type a hex) and choose what it should become; pin several colours to solve them together |
 

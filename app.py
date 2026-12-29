@@ -240,9 +240,14 @@ def nx_full(nef, np3):
     key = ("nx-full", nef, os.path.getmtime(nef), hashlib.sha1(np3).hexdigest())
     if key in FULL:
         return FULL[key]
-    import rawpy
-    with rawpy.imread(nef) as r:
-        long_side = max(r.sizes.width, r.sizes.height)
+    import nefmeta
+    crop = nefmeta.read(nef).get("crop")
+    if crop:  # the camera's own frame (e.g. 6048 x 4032 on the Zf): NX Studio renders it at that size, no resampling
+        long_side = max(crop["width"], crop["height"])
+    else:
+        import rawpy
+        with rawpy.imread(nef) as r:
+            long_side = max(r.sizes.width, r.sizes.height)
     img = render_rgb(nef, np3, long_side)
     h, w = img.shape[:2]
     if len(FULL) >= 3:

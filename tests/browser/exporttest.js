@@ -25,11 +25,23 @@ const { chromium } = require("playwright-core"), fs = require("fs"), path = requ
   // colour: decode the JPEG in the page and compare with a fresh full-resolution render of the same look
   const cmp = await page.evaluate(async () => {
     const bmp = await createImageBitmap(new Blob([window.lastJpeg], {type: "image/jpeg"})), c = new OffscreenCanvas(bmp.width, bmp.height), x = c.getContext("2d"); x.drawImage(bmp, 0, 0);
-    const ref = await renderFull(st), B = 32, d = []; const jd = x.getImageData(0, 0, bmp.width, bmp.height).data;
+    const ref = cameraFrame(await renderFull(st), NEFMETA.parse(await nefHead())), B = 32, d = []; const jd = x.getImageData(0, 0, bmp.width, bmp.height).data;
     let px = 0, pn = 0; for (let i = 0; i < jd.length; i += 4 * 97) { for (let k = 0; k < 3; k++) px += Math.abs(jd[i + k] - ref.data[i + k]); pn += 3; }
     return {size: `${bmp.width}x${bmp.height}`, ref: `${ref.w}x${ref.h}`, pixel: (px / pn).toFixed(2)};
   });
   console.log(`JPEG ${cmp.size} = full resolution ${cmp.ref}: ${cmp.size === cmp.ref}; mean pixel difference from the render ${cmp.pixel} (of 255; JPEG compression)`);
+  console.log("JPEG is the camera's own frame (MakerNote CropArea):", await page.evaluate(async s => { const c = NEFMETA.parse(await nefHead()).crop; return c ? s === `${c.width}x${c.height}` || s === `${c.height}x${c.width}` : "no CropArea"; }, cmp.size));
+  // the crop follows the photo's rotation: a stored frame, turned each way, must give the stored crop turned the same way
+  console.log("crop correct for every orientation:", await page.evaluate(() => {
+    const FW = 10, FH = 6, c = {left: 1, top: 2, width: 4, height: 3}, val = (x, y) => y * FW + x;
+    const turnXY = (o, x, y, W, H) => o === 3 ? [W - 1 - x, H - 1 - y] : o === 6 ? [H - 1 - y, x] : o === 8 ? [y, W - 1 - x] : [x, y];
+    const upright = (o, W, H, f) => { const t = o >= 5, w = t ? H : W, h = t ? W : H, d = new Uint8ClampedArray(w * h * 4);
+      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const [X, Y] = turnXY(o, x, y, W, H); d[(Y * w + X) * 4] = f(x, y); } return {w, h, data: d}; };
+    return [1, 3, 6, 8].every(o => {
+      const got = cameraFrame(upright(o, FW, FH, val), {crop: c, orientation: o}), want = upright(o, c.width, c.height, (x, y) => val(x + c.left, y + c.top));
+      return got.w === want.w && got.h === want.h && got.data.every((v, i) => v === want.data[i]);
+    });
+  }));
   const chk = cp.spawnSync(process.env.PYTHON || "python", ["-I", path.join(__dirname, "..", "jpegcheck.py"), files[0], cmp.ref], { encoding: "utf8" });
   process.stdout.write(chk.stdout + chk.stderr);
   console.log("errors:", errors.length ? errors : "none"); await browser.close(); if (chk.status) process.exit(1);
